@@ -21,6 +21,8 @@ On Windows, run the script from Git Bash. Design decisions are in [`docs/adr`](d
 ## Colours
 Select a clip to change its look: load a preset such as Fantasy, adjust exposure, contrast, colours and glow, or add a LUT. Install a LUT from the menu, or drop a `.cube` file on the window; it is then available in every project.
 
+Footage filmed in log needs the LUT of its camera: choose it in the same tab, for each source video. Choose None for other footage.
+
 ## Edit with an AI
 Open a project with `rushes open project.json`, then add this MCP server to your AI agent: command `rushes`, argument `mcp`. The agent sees what you are looking at, and its edits appear in the window, where you can undo them. Only you can save.
 

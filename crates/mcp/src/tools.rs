@@ -17,7 +17,7 @@ use rushes_domain::{
     Clip, Grade, LutId, Media, MediaId, PRESETS, Preset, Project, Shot, ShotId, Timeline,
     TimelineId,
 };
-use rushes_engine::{Edit, LookChange, LutChoice, Request, Snapshot, provide_lut};
+use rushes_engine::{Edit, LookChange, LutChoice, Request, Snapshot, camera_lut, provide_lut};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -35,8 +35,9 @@ as you make it.
 A clip plays its whole shot, stretched to the length of the clip (`speed_percent`).
 - Cuts are usually placed on the beats of the music. Keep the lengths of the clips unless the user \
 wants another rhythm: to change what is seen, shift or replace the shot.
-- Colours belong to the shot: change them with set_look. The source videos already have the LUT of \
-their camera. A preset loads several settings that you can then adjust: Natural, or Fantasy (dreamy: \
+- Colours belong to the shot: change them with set_look. The `camera_lut` of a source video \
+converts log footage to normal colours before any look. Footage that already looks normal needs none. \
+Change it with set_camera_lut, for one source video at a time. A preset loads several settings that you can then adjust: Natural, or Fantasy (dreamy: \
 glow, blue shadows, warm highlights). Other styles are LUTs: see list_luts.
 - Look at the pictures before choosing a passage, and after an edit.
 - You cannot save: the user decides, with the Save button.";
@@ -163,6 +164,12 @@ enum EditInput {
         shot: String,
         #[serde(flatten)]
         look: LookInput,
+    },
+    /// Chooses the LUT that converts the log colours of a source video, for all its shots.
+    SetCameraLut {
+        media: String,
+        /// Name of a LUT from `list_luts`, or "" for footage that already has normal colours.
+        lut: String,
     },
     /// Inserts a clip before position `at`. The number of clips appends it.
     InsertClip {
@@ -309,7 +316,22 @@ impl Tools {
                     let folder = file.parent().unwrap_or(&file);
                     edits.extend(provide_lut(window.luts(), project.data(), folder, lut)?);
                 }
-                edits.push(edit.into_edit(project)?);
+                edits.push(match edit {
+                    EditInput::SetCameraLut { media, lut } => {
+                        let folder = file.parent().unwrap_or(&file);
+                        let path =
+                            |name: &str| camera_lut(window.luts(), project.data(), folder, name);
+                        Edit::SetCameraLut {
+                            media: MediaId(media),
+                            lut: Some(lut)
+                                .filter(|lut| !lut.is_empty())
+                                .as_deref()
+                                .map(path)
+                                .transpose()?,
+                        }
+                    }
+                    edit => edit.into_edit(project)?,
+                });
             }
             Ok(Request::Edit {
                 revision: input.revision,
@@ -449,6 +471,8 @@ impl EditInput {
                     },
                 }
             }
+            // Its table has to be found first, by the caller.
+            Self::SetCameraLut { .. } => return Err("the LUT was not provided".to_owned()),
             Self::SetLook { shot, look } => Edit::ChangeLook {
                 id: ShotId(shot),
                 change: look.into_change()?,

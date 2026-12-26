@@ -28,6 +28,22 @@ pub trait LutLibrary {
     fn copy_to_project(&self, name: &str, project_folder: &Path) -> Result<PathBuf, String>;
 }
 
+/// Location of the table `name` for a source video, relative to `project_folder` unless absolute.
+///
+/// # Errors
+/// Fails when the project does not have the table and the library cannot provide it.
+pub fn camera_lut(
+    library: &dyn LutLibrary,
+    project: &ProjectData,
+    project_folder: &Path,
+    name: &str,
+) -> Result<PathBuf, String> {
+    match project.luts.get(&LutId(name.to_owned())) {
+        Some(path) => Ok(path.clone()),
+        None => library.copy_to_project(name, project_folder),
+    }
+}
+
 /// The edit needed before a shot can use the table `name`: none if the project already has it.
 ///
 /// # Errors

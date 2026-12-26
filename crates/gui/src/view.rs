@@ -12,9 +12,10 @@ use std::{
 use eframe::egui::{
     Context, Key, KeyboardShortcut, Modifiers, TextureHandle, TextureOptions, Ui, ViewportCommand,
 };
-use rushes_domain::{Clip, FrameRate, LutId, Project, Shot, ShotId, Timeline, TimelineId};
+use rushes_domain::{Clip, FrameRate, LutId, MediaId, Project, Shot, ShotId, Timeline, TimelineId};
 use rushes_engine::{
-    Edit, Editor, Incoming, LookChange, LutLibrary, Reply, Request, Snapshot, provide_lut,
+    Edit, Editor, Incoming, LookChange, LutLibrary, Reply, Request, Snapshot, camera_lut,
+    provide_lut,
 };
 
 use crate::{
@@ -68,6 +69,15 @@ pub(crate) enum Tab {
     Look,
 }
 
+/// What a colour table is chosen for.
+#[derive(Debug, Clone)]
+pub(crate) enum LutUse {
+    /// Converting the colours of a source video.
+    Camera(MediaId),
+    /// Giving a style to a shot.
+    Style(ShotId),
+}
+
 /// Something the user asked for.
 pub(crate) enum Action {
     ShowTimeline(TimelineId),
@@ -77,10 +87,10 @@ pub(crate) enum Action {
     TogglePlay,
     Edit(Edit),
     EditAll(Vec<Edit>),
-    /// Uses a colour table for a shot. It may still have to be added to the project.
-    UseLut(ShotId, String),
-    /// Asks for a colour table, then installs it and uses it for a shot.
-    ChooseLut(ShotId),
+    /// Uses a colour table. It may still have to be added to the project.
+    UseLut(LutUse, String),
+    /// Asks for a colour table, then installs it and uses it.
+    ChooseLut(LutUse),
     /// Installs a colour table, and uses it for the selected shot if there is one.
     InstallLut(PathBuf),
     /// Moves a clip and keeps it selected.
@@ -428,15 +438,15 @@ impl EditorView {
             Action::TogglePlay => self.toggle_play(),
             Action::Edit(edit) => self.edit(vec![edit]),
             Action::EditAll(edits) => self.edit(edits),
-            Action::UseLut(shot, name) => self.use_lut(shot, &name),
-            Action::ChooseLut(shot) => {
+            Action::UseLut(target, name) => self.use_lut(target, &name),
+            Action::ChooseLut(target) => {
                 if let Some(file) = (self.choose_lut)() {
-                    self.install_lut(&file, Some(shot));
+                    self.install_lut(&file, Some(target));
                 }
             }
             Action::InstallLut(file) => {
-                let shot = self.selected_shot();
-                self.install_lut(&file, shot);
+                let target = self.selected_shot().map(LutUse::Style);
+                self.install_lut(&file, target);
             }
             Action::MoveTo(from, to) => {
                 self.edit(vec![Edit::MoveClip {
@@ -511,12 +521,12 @@ impl EditorView {
         Some(clip.shot.clone())
     }
 
-    fn install_lut(&mut self, file: &Path, shot: Option<ShotId>) {
+    fn install_lut(&mut self, file: &Path, target: Option<LutUse>) {
         match self.luts.install(file) {
             Ok(name) => {
                 self.list_luts();
-                match shot {
-                    Some(shot) => self.use_lut(shot, &name),
+                match target {
+                    Some(target) => self.use_lut(target, &name),
                     None => self.note = Some(format!("{name} installed")),
                 }
             }
@@ -524,16 +534,26 @@ impl EditorView {
         }
     }
 
-    fn use_lut(&mut self, shot: ShotId, name: &str) {
+    fn use_lut(&mut self, target: LutUse, name: &str) {
         let data = self.editor.project().data();
-        match provide_lut(&*self.luts, data, &self.folder, name) {
-            Ok(add) => {
-                let choose = Edit::ChangeLook {
-                    id: shot,
-                    change: LookChange::use_lut(LutId(name.to_owned())),
-                };
-                self.edit(add.into_iter().chain([choose]).collect());
+        let edits = match target {
+            LutUse::Camera(media) => {
+                camera_lut(&*self.luts, data, &self.folder, name).map(|path| {
+                    vec![Edit::SetCameraLut {
+                        media,
+                        lut: Some(path),
+                    }]
+                })
             }
+            LutUse::Style(id) => provide_lut(&*self.luts, data, &self.folder, name).map(|add| {
+                let change = LookChange::use_lut(LutId(name.to_owned()));
+                add.into_iter()
+                    .chain([Edit::ChangeLook { id, change }])
+                    .collect()
+            }),
+        };
+        match edits {
+            Ok(edits) => self.edit(edits),
             Err(error) => self.message = Some(error),
         }
     }

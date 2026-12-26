@@ -14,7 +14,7 @@ pub(crate) struct Description<'a> {
     user_is_looking_at: LookingAt<'a>,
     timelines: BTreeMap<&'a str, TimelineInfo<'a>>,
     shots: BTreeMap<&'a str, ShotInfo<'a>>,
-    media: BTreeMap<&'a str, MediaInfo>,
+    media: BTreeMap<&'a str, MediaInfo<'a>>,
     music: Option<MusicInfo>,
 }
 
@@ -54,9 +54,10 @@ struct ShotInfo<'a> {
 }
 
 #[derive(Serialize)]
-struct MediaInfo {
+struct MediaInfo<'a> {
     file: String,
     length_ms: Option<u64>,
+    camera_lut: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -107,6 +108,7 @@ impl<'a> Description<'a> {
                     let info = MediaInfo {
                         file: media.path.display().to_string(),
                         length_ms: to_ms(media.rate, media.frames),
+                        camera_lut: media.lut_name(),
                     };
                     (id.0.as_str(), info)
                 })

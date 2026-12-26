@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use rushes_domain::{
-    Clip, Look, LutId, Preset, Project, ProjectData, ProjectError, Shot, ShotId, Timeline,
+    Clip, Look, LutId, MediaId, Preset, Project, ProjectData, ProjectError, Shot, ShotId, Timeline,
     TimelineId,
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,14 @@ pub enum Edit {
         id: ShotId,
         /// What to change.
         change: LookChange,
+    },
+    /// Chooses the table that converts the colours of a source video, for all its shots.
+    SetCameraLut {
+        /// Name of the source video.
+        media: MediaId,
+        /// Location, relative to the project file unless absolute. `None` keeps the colours of
+        /// the file.
+        lut: Option<PathBuf>,
     },
     /// Makes a colour table available to the shots.
     AddLut {
@@ -187,6 +195,9 @@ pub enum EditError {
     /// The shot does not exist.
     #[error("unknown shot `{}`", .0.0)]
     UnknownShot(ShotId),
+    /// The source video does not exist.
+    #[error("unknown media `{}`", .0.0)]
+    UnknownMedia(MediaId),
     /// There is no such position in the timeline.
     #[error("no clip position {at} in timeline `{}`", .timeline.0)]
     UnknownPosition {
@@ -214,6 +225,12 @@ impl Edit {
                     return Err(EditError::UnknownShot(id));
                 };
                 shot.look = change.apply_to(&shot.look);
+            }
+            Self::SetCameraLut { media: id, lut } => {
+                let Some(media) = data.media.get_mut(&id) else {
+                    return Err(EditError::UnknownMedia(id));
+                };
+                media.lut = lut;
             }
             Self::AddLut { id, path } => {
                 data.luts.insert(id, path);

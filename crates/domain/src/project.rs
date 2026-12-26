@@ -43,6 +43,14 @@ pub struct Media {
     pub lut: Option<PathBuf>,
 }
 
+impl Media {
+    /// Name of the table that converts the camera's colours, as shown to the user.
+    #[must_use]
+    pub fn lut_name(&self) -> Option<&str> {
+        self.lut.as_ref()?.file_stem()?.to_str()
+    }
+}
+
 /// A passage of a source video, shared by every timeline that uses it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

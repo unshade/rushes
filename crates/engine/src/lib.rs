@@ -7,5 +7,5 @@ mod remote;
 
 pub use edit::{Edit, EditError, LookChange, LutChoice};
 pub use editor::Editor;
-pub use library::{LutLibrary, provide_lut};
+pub use library::{LutLibrary, camera_lut, provide_lut};
 pub use remote::{Incoming, Reply, Request, Snapshot};

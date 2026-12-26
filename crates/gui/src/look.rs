@@ -2,15 +2,13 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{
-    Align2, Button, ComboBox, FontId, Label, RichText, Sense, Slider, Ui, WidgetInfo, vec2,
-};
-use rushes_domain::{Look, PRESETS, Shot, ShotId, Timeline};
+use eframe::egui::{Align2, Button, ComboBox, FontId, Sense, Slider, Ui, WidgetInfo, vec2};
+use rushes_domain::{Look, Media, MediaId, PRESETS, Shot, ShotId, Timeline};
 use rushes_engine::{Edit, LookChange, LutChoice};
 
 use crate::{
     theme::{ALERT, TEXT, primary, title},
-    view::{Action, EditorView},
+    view::{Action, EditorView, LutUse},
 };
 
 /// Makes the change that gives a setting its new value.
@@ -58,17 +56,11 @@ impl EditorView {
 
         ui.add_space(6.0);
         ui.label(title("LUT", 13.0));
-        let camera = self.camera_lut(shot);
-        if let Some(camera) = camera {
-            ui.add(Label::new(RichText::new(format!("Camera: {camera}")).weak()).truncate())
-                .on_hover_text(format!(
-                    "{camera}\n\nAlways applied: it turns the flat colours of the camera into \
-                     normal ones. The menu below adds a style."
-                ));
-        }
-        self.lut_menu(ui, id, look, actions);
+        self.camera_menu(ui, &shot.media, actions);
+        self.style_menu(ui, id, look, actions);
         let chosen = look.lut.as_ref().map(|lut| lut.0.as_str());
-        if chosen.is_some() && chosen == camera {
+        let media = self.project().data().media.get(&shot.media);
+        if chosen.is_some() && chosen == media.and_then(Media::lut_name) {
             ui.colored_label(
                 ALERT,
                 "This is the camera's LUT, already applied. Choose another one to add a style.",
@@ -90,7 +82,7 @@ impl EditorView {
             }
             let mut on_log = look.lut_on_log;
             let explanation = "For LUTs that expect the flat colours of the camera (log). \
-                               It then replaces the camera's own LUT.";
+                               It then replaces the camera LUT.";
             if ui
                 .checkbox(&mut on_log, "Made for log footage")
                 .on_hover_text(explanation)
@@ -120,46 +112,101 @@ impl EditorView {
         });
     }
 
-    /// Name of the table that converts the colours of the camera.
-    fn camera_lut(&self, shot: &Shot) -> Option<&str> {
-        let media = self.project().data().media.get(&shot.media)?;
-        media.lut.as_ref()?.file_stem()?.to_str()
+    /// Menu of the table that converts the colours of a source video.
+    fn camera_menu(&self, ui: &mut Ui, id: &MediaId, actions: &mut Vec<Action>) {
+        let all = &self.project().data().media;
+        let Some(media) = all.get(id) else {
+            return;
+        };
+        let hint = "Turns the flat colours of a camera filming in log into normal ones. \
+                    Choose None for footage that already looks normal. \
+                    It applies to every clip taken from the same video file.";
+        let set = |media: &MediaId, lut| Edit::SetCameraLut {
+            media: media.clone(),
+            lut,
+        };
+        match self.lut_menu(ui, "Camera", hint, media.lut_name()) {
+            Some(Choice::Nothing) => actions.push(Action::Edit(set(id, None))),
+            Some(Choice::Use(name)) => {
+                actions.push(Action::UseLut(LutUse::Camera(id.clone()), name));
+            }
+            Some(Choice::Install) => actions.push(Action::ChooseLut(LutUse::Camera(id.clone()))),
+            None => {}
+        }
+        let others: Vec<_> = all
+            .iter()
+            .filter(|(_, other)| other.lut != media.lut)
+            .map(|(other, _)| set(other, media.lut.clone()))
+            .collect();
+        if !others.is_empty()
+            && ui
+                .button("Use for all videos")
+                .on_hover_text("For when everything was filmed with the same camera")
+                .clicked()
+        {
+            actions.push(Action::EditAll(others));
+        }
     }
 
-    fn lut_menu(&self, ui: &mut Ui, id: &ShotId, look: &Look, actions: &mut Vec<Action>) {
+    /// Menu of the table that gives a shot its style.
+    fn style_menu(&self, ui: &mut Ui, id: &ShotId, look: &Look, actions: &mut Vec<Action>) {
         let current = look.lut.as_ref().map(|lut| lut.0.as_str());
-        let in_project = self.project().data().luts.keys().map(|lut| &lut.0);
-        let mut names: Vec<&String> = in_project.chain(&self.installed).collect();
+        match self.lut_menu(ui, "Style", "A mood added to this clip", current) {
+            Some(Choice::Nothing) => actions.push(Action::Edit(Edit::ChangeLook {
+                id: id.clone(),
+                change: LookChange {
+                    lut: Some(LutChoice::Nothing),
+                    ..LookChange::default()
+                },
+            })),
+            Some(Choice::Use(name)) => {
+                actions.push(Action::UseLut(LutUse::Style(id.clone()), name));
+            }
+            Some(Choice::Install) => actions.push(Action::ChooseLut(LutUse::Style(id.clone()))),
+            None => {}
+        }
+    }
+
+    /// Draws a menu of the available tables. Returns what the user has just chosen.
+    fn lut_menu(
+        &self,
+        ui: &mut Ui,
+        label: &str,
+        hint: &str,
+        current: Option<&str>,
+    ) -> Option<Choice> {
+        let in_project = self.project().data().luts.keys().map(|lut| lut.0.as_str());
+        let installed = self.installed.iter().map(String::as_str);
+        let mut names: Vec<&str> = in_project.chain(installed).chain(current).collect();
         names.sort_unstable();
         names.dedup();
-        ComboBox::from_id_salt("lut")
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(current.unwrap_or("No style LUT"))
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(current.is_none(), "No style LUT")
-                    .clicked()
-                {
-                    actions.push(Action::Edit(Edit::ChangeLook {
-                        id: id.clone(),
-                        change: LookChange {
-                            lut: Some(LutChoice::Nothing),
-                            ..LookChange::default()
-                        },
-                    }));
-                }
-                for name in names {
-                    let is_current = current == Some(name);
-                    if ui.selectable_label(is_current, name).clicked() && !is_current {
-                        actions.push(Action::UseLut(id.clone(), name.clone()));
+        let mut choice = None;
+        ui.horizontal(|ui| {
+            setting_name(ui, label, 28.0);
+            let menu = ComboBox::from_id_salt(label)
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(current.unwrap_or("None"))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(current.is_none(), "None").clicked() && current.is_some()
+                    {
+                        choice = Some(Choice::Nothing);
                     }
-                }
-                ui.separator();
-                if ui.selectable_label(false, "Install a LUT...").clicked() {
-                    actions.push(Action::ChooseLut(id.clone()));
-                }
-            });
+                    for name in names {
+                        let is_current = current == Some(name);
+                        if ui.selectable_label(is_current, name).clicked() && !is_current {
+                            choice = Some(Choice::Use(name.to_owned()));
+                        }
+                    }
+                    ui.separator();
+                    if ui.selectable_label(false, "Install a LUT...").clicked() {
+                        choice = Some(Choice::Install);
+                    }
+                });
+            menu.response
+                .on_hover_text(format!("{}\n\n{hint}", current.unwrap_or("None")));
+        });
+        choice
     }
 
     fn shots_with_another_look(
@@ -181,6 +228,25 @@ impl EditorView {
         others.dedup();
         others
     }
+}
+
+/// What the user chose in a menu of tables.
+enum Choice {
+    Nothing,
+    Use(String),
+    Install,
+}
+
+/// First column of a line: every setting starts with it, so that they are aligned.
+fn setting_name(ui: &mut Ui, name: &str, height: f32) {
+    let (area, _) = ui.allocate_exact_size(vec2(78.0, height), Sense::hover());
+    ui.painter().text(
+        area.left_center(),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(13.0),
+        TEXT,
+    );
 }
 
 /// A setting shown as a slider.
@@ -281,15 +347,7 @@ impl Setting {
     /// Draws the slider. Returns the new value once it is released, so that a drag is one edit.
     fn show(&self, ui: &mut Ui, shot: &ShotId) -> Option<i32> {
         ui.horizontal(|ui| {
-            // Same columns on every line: name, slider, value.
-            let (name, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
-            ui.painter().text(
-                name.left_center(),
-                Align2::LEFT_CENTER,
-                self.label,
-                FontId::proportional(13.0),
-                TEXT,
-            );
+            setting_name(ui, self.label, 20.0);
             let spacing = ui.spacing_mut();
             spacing.button_padding = vec2(4.0, 1.0);
             spacing.interact_size = vec2(40.0, 20.0);

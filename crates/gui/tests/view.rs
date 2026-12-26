@@ -41,15 +41,17 @@ fn project() -> Project {
     };
     Project::try_from(ProjectData {
         format: FORMAT,
-        media: BTreeMap::from([(
-            MediaId("a".into()),
-            Media {
-                path: "a.mp4".into(),
-                rate,
-                frames: 1000,
-                lut: Some("../LUT/Camera D-Log.cube".into()),
-            },
-        )]),
+        media: ["a", "b"]
+            .map(|name| {
+                let media = Media {
+                    path: format!("{name}.mp4").into(),
+                    rate,
+                    frames: 1000,
+                    lut: Some("../LUT/Camera D-Log.cube".into()),
+                };
+                (MediaId(name.into()), media)
+            })
+            .into(),
         luts: BTreeMap::new(),
         music: None,
         shots: names
@@ -444,7 +446,16 @@ fn look(harness: &Window, shot: &str) -> Look {
 }
 
 fn open_lut_menu(window: &mut Window) {
-    window.get_by_role(Role::ComboBox).click();
+    open_menu(window, 1);
+}
+
+/// Opens the menu of the camera's table (0) or of the style (1).
+fn open_menu(window: &mut Window, index: usize) {
+    window
+        .get_all_by_role(Role::ComboBox)
+        .nth(index)
+        .unwrap()
+        .click();
     window.run_steps(3);
 }
 
@@ -543,8 +554,6 @@ fn choosing_the_lut_of_the_camera_as_a_style_is_explained() {
     let (mut window, _) = window();
     click(&mut window, "ridge");
     click(&mut window, "Look");
-    assert!(window.query_by_label("Camera: Camera D-Log").is_some());
-
     open_lut_menu(&mut window);
     click(&mut window, "Camera D-Log");
     assert!(look(&window, "ridge").lut_on_log, "not converted twice");
@@ -554,4 +563,37 @@ fn choosing_the_lut_of_the_camera_as_a_style_is_explained() {
     click(&mut window, "teal");
     assert!(!look(&window, "ridge").lut_on_log);
     assert!(window.query_by_label_contains("already applied").is_none());
+}
+
+#[test]
+fn the_lut_of_the_camera_can_be_changed_removed_and_used_for_all_videos() {
+    let (mut window, _) = window();
+    let camera =
+        |window: &Window, media: &str| data(window).media[&MediaId(media.into())].lut.clone();
+    let everywhere = "Use for all videos";
+    click(&mut window, "ridge");
+    click(&mut window, "Look");
+    assert!(window.query_by_label(everywhere).is_none(), "all the same");
+
+    open_menu(&mut window, 0);
+    click(&mut window, "teal");
+    assert_eq!(camera(&window, "a"), Some("luts/teal.cube".into()));
+    assert_eq!(
+        camera(&window, "b"),
+        Some("../LUT/Camera D-Log.cube".into())
+    );
+    assert!(look(&window, "ridge").is_neutral(), "not a style");
+
+    open_menu(&mut window, 0);
+    click(&mut window, "None");
+    assert_eq!(camera(&window, "a"), None);
+
+    click(&mut window, everywhere);
+    assert_eq!(camera(&window, "b"), None);
+    click(&mut window, "Undo");
+    assert!(camera(&window, "b").is_some());
+
+    open_menu(&mut window, 0);
+    click(&mut window, "Install a LUT...");
+    assert_eq!(camera(&window, "a"), Some("luts/sunset.cube".into()));
 }

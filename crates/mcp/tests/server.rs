@@ -311,3 +311,22 @@ fn an_agent_can_give_a_shot_a_look() {
         assert!(installed.unwrap_err().contains("not a LUT"));
     });
 }
+
+#[test]
+fn an_agent_can_choose_the_lut_of_a_camera() {
+    with_agent(async |agent| {
+        let mut project = state(&agent, "read_project", json!({})).await;
+        for (lut, expected) in [("teal", json!("teal")), ("", Value::Null)] {
+            let edit = json!({ "action": "set_camera_lut", "media": "0007", "lut": lut });
+            let input = json!({ "revision": project["revision"], "note": "", "edits": [edit] });
+            project = state(&agent, "edit_project", input).await;
+            assert_eq!(project["media"]["0007"]["camera_lut"], expected);
+        }
+        for (media, lut) in [("0007", "nope"), ("nope", "teal")] {
+            let edit = json!({ "action": "set_camera_lut", "media": media, "lut": lut });
+            let input = json!({ "revision": project["revision"], "note": "", "edits": [edit] });
+            let error = call(&agent, "edit_project", input).await.unwrap_err();
+            assert!(error.contains("nope"), "{error}");
+        }
+    });
+}
