@@ -1,5 +1,6 @@
 //! The `rushes` binary: command line and the only place where concrete types are wired together.
 
+mod player;
 mod project_file;
 
 use std::{
@@ -132,16 +133,16 @@ fn check(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
 
 fn open(path: &Path) -> anyhow::Result<()> {
     let (mut file, project) = ProjectFile::open(path)?;
-    let title = path.display().to_string();
     let folder = file.folder().to_owned();
-    rushes_gui::run(
-        &title,
-        project,
-        Box::new(move |request| {
+    let player = player::open(&file)?;
+    let services = rushes_gui::Services {
+        player: Box::new(player),
+        load: Box::new(move |request| {
             rushes_media::still(&folder, &request.media, request.frame, request.size)
                 .map_err(|error| error.to_string())
         }),
-        Box::new(move |project| file.save(project).map_err(|error| format!("{error:#}"))),
-    )
-    .context("cannot open the window")
+        save: Box::new(move |project| file.save(project).map_err(|error| format!("{error:#}"))),
+    };
+    let title = path.file_stem().unwrap_or(path.as_os_str());
+    rushes_gui::run(&title.to_string_lossy(), project, services).context("cannot open the window")
 }

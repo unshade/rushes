@@ -9,6 +9,8 @@ use std::{
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use rushes_domain::{Media, MediaId};
 
+use crate::light::Light;
+
 /// A picture to read.
 #[derive(Debug, Clone)]
 pub struct StillRequest {
@@ -26,7 +28,13 @@ pub type LoadStill = dyn Fn(&StillRequest) -> Result<Vec<u8>, String> + Send;
 /// What identifies a picture: video, frame, size.
 pub(crate) type Key = (MediaId, u64, (u32, u32));
 
-type Loaded = (Key, Result<ColorImage, String>);
+type Loaded = (Key, Result<(ColorImage, Light), String>);
+
+/// A picture ready to be drawn, and the light it gives.
+pub(crate) struct Still {
+    pub(crate) texture: TextureHandle,
+    pub(crate) light: Light,
+}
 
 /// Pictures already read, and the ones on their way.
 pub(crate) struct Stills {
@@ -34,7 +42,7 @@ pub(crate) struct Stills {
     requests: Sender<(Key, StillRequest)>,
     results: Receiver<Loaded>,
     pending: BTreeSet<Key>,
-    ready: BTreeMap<Key, Result<TextureHandle, String>>,
+    ready: BTreeMap<Key, Result<Still, String>>,
 }
 
 impl Stills {
@@ -46,7 +54,12 @@ impl Stills {
         thread::spawn(move || {
             let mut waiting = Vec::new();
             while let Some((key, request)) = next(&incoming, &mut waiting) {
-                let image = load(&request).and_then(|pixels| image(request.size, &pixels));
+                let image = load(&request)
+                    .and_then(|pixels| image(request.size, &pixels))
+                    .map(|image| {
+                        let light = Light::of(&image);
+                        (image, light)
+                    });
                 if outgoing.send((key, image)).is_err() {
                     return;
                 }
@@ -66,11 +79,13 @@ impl Stills {
     pub(crate) fn receive(&mut self) {
         while let Ok((key, image)) = self.results.try_recv() {
             self.pending.remove(&key);
-            let texture = image.map(|image| {
-                self.context
-                    .load_texture("still", image, TextureOptions::LINEAR)
+            let still = image.map(|(image, light)| Still {
+                texture: self
+                    .context
+                    .load_texture("still", image, TextureOptions::LINEAR),
+                light,
             });
-            self.ready.insert(key, texture);
+            self.ready.insert(key, still);
         }
     }
 
@@ -97,7 +112,7 @@ impl Stills {
         self.pending.iter().any(|key| key.2 == size)
     }
 
-    pub(crate) fn get(&self, key: &Key) -> Option<&Result<TextureHandle, String>> {
+    pub(crate) fn get(&self, key: &Key) -> Option<&Result<Still, String>> {
         self.ready.get(key)
     }
 
@@ -116,7 +131,7 @@ fn next<T>(incoming: &Receiver<T>, waiting: &mut Vec<T>) -> Option<T> {
     waiting.pop()
 }
 
-fn image((width, height): (u32, u32), pixels: &[u8]) -> Result<ColorImage, String> {
+pub(crate) fn image((width, height): (u32, u32), pixels: &[u8]) -> Result<ColorImage, String> {
     let pixels_in = |length: u32| usize::try_from(length).map_err(|error| error.to_string());
     let size = [pixels_in(width)?, pixels_in(height)?];
     let expected = size[0]

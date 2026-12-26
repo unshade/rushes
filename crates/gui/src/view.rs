@@ -1,37 +1,47 @@
-//! Content of the window.
+//! State of the window and what can change it.
 //!
-//! Drawing only reads the state and lists the user's [`Action`]s. They are carried out afterwards.
+//! Drawing (in `panels`) only reads this state and lists the user's [`Action`]s. They are carried
+//! out afterwards.
 
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    self, Button, CentralPanel, Color32, Context, CornerRadius, Id, Key, KeyboardShortcut, Modal,
-    Modifiers, Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2,
+    Context, Key, KeyboardShortcut, Modifiers, TextureHandle, TextureOptions, Ui, ViewportCommand,
 };
 use rushes_domain::{FrameRate, Project, Shot, Timeline, TimelineId};
 use rushes_engine::{Edit, Editor};
 
 use crate::{
-    stills::{self, LoadStill, Stills},
-    timeline::{frame_at, position},
+    light::{Backdrop, Light},
+    player::{Player, PlayerStatus},
+    stills::{self, LoadStill, Stills, image},
+    theme,
 };
 
 /// Saves a project, or explains why it cannot.
 pub type SaveProject = dyn FnMut(&Project) -> Result<(), String>;
 
+/// What the window cannot do by itself.
+pub struct Services {
+    /// Reads a picture of a source video.
+    pub load: Box<LoadStill>,
+    /// Saves the project.
+    pub save: Box<SaveProject>,
+    /// Plays timelines.
+    pub player: Box<dyn Player>,
+}
+
 const PREVIEW_SIDE: u32 = 960;
 const THUMBNAIL_SIDE: u32 = 240;
-const PLAYHEAD: Color32 = Color32::from_rgb(255, 90, 70);
-const FULL_PICTURE: Rect = Rect {
-    min: pos2(0.0, 0.0),
-    max: pos2(1.0, 1.0),
-};
+/// The backdrop follows one playback picture out of this many.
+const LIGHT_EVERY: u64 = 12;
 
 /// Something the user asked for.
-enum Action {
+pub(crate) enum Action {
     ShowTimeline(TimelineId),
     Seek(u64),
     Select(usize),
+    TogglePlay,
     Edit(Edit),
     /// Moves a clip and keeps it selected.
     MoveTo(usize, usize),
@@ -45,38 +55,53 @@ enum Action {
 
 /// State of the window.
 pub struct EditorView {
-    editor: Editor,
+    pub(crate) title: String,
+    pub(crate) editor: Editor,
     saved: Project,
-    timeline: TimelineId,
-    playhead: u64,
-    selected: Option<usize>,
-    stills: Stills,
+    pub(crate) timeline: TimelineId,
+    pub(crate) playhead: u64,
+    pub(crate) selected: Option<usize>,
+    pub(crate) stills: Stills,
     save: Box<SaveProject>,
-    message: Option<String>,
-    confirm_close: bool,
+    player: Box<dyn Player>,
+    pub(crate) player_status: PlayerStatus,
+    /// The user wants playback: it starts as soon as the preview is ready and the mouse released.
+    pub(crate) wants_play: bool,
+    /// Texture reused for every playback picture.
+    screen: Option<TextureHandle>,
+    /// Last picture shown, kept while the next one is loading.
+    pub(crate) last: Option<TextureHandle>,
+    pub(crate) backdrop: Backdrop,
+    pub(crate) message: Option<String>,
+    pub(crate) confirm_close: bool,
 }
 
 impl EditorView {
     /// Shows `project`, starting with its first timeline.
     #[must_use]
-    pub fn new(
-        context: &Context,
-        project: Project,
-        load: Box<LoadStill>,
-        save: Box<SaveProject>,
-    ) -> Self {
+    pub fn new(context: &Context, title: &str, project: Project, services: Services) -> Self {
+        theme::install(context);
         let first = project.data().timelines.keys().next().cloned();
-        Self {
+        let mut view = Self {
+            title: title.to_owned(),
             timeline: first.unwrap_or(TimelineId(String::new())),
             saved: project.clone(),
             editor: Editor::new(project),
             playhead: 0,
             selected: None,
-            stills: Stills::new(context, load),
-            save,
+            stills: Stills::new(context, services.load),
+            save: services.save,
+            player: services.player,
+            player_status: PlayerStatus::Preparing { done: 0, total: 0 },
+            wants_play: false,
+            screen: None,
+            last: None,
+            backdrop: Backdrop::new(),
             message: None,
             confirm_close: false,
-        }
+        };
+        view.prepare();
+        view
     }
 
     /// The project as edited so far.
@@ -85,48 +110,118 @@ impl EditorView {
         self.editor.project()
     }
 
+    /// Timeline frame on screen.
+    #[must_use]
+    pub fn playhead(&self) -> u64 {
+        self.playhead
+    }
+
     /// Draws the window and carries out what the user did.
     pub fn show(&mut self, ui: &mut Ui) {
         self.stills.receive();
         self.request_stills();
+        self.advance_playback(ui.ctx());
+        self.update_picture();
         self.intercept_close(ui.ctx());
 
         let mut actions = self.shortcuts(ui.ctx());
-        Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &mut actions));
-        Panel::bottom("timeline")
-            .exact_size(190.0)
-            .show(ui, |ui| self.strip(ui, &mut actions));
-        Panel::right("clip")
-            .exact_size(250.0)
-            .show(ui, |ui| self.inspector(ui, &mut actions));
-        CentralPanel::default().show(ui, |ui| self.preview(ui));
-        if self.confirm_close {
-            confirm_close(ui.ctx(), &mut actions);
-        }
-
+        self.draw(ui, &mut actions);
         for action in actions {
             self.perform(action, ui.ctx());
         }
     }
 
-    fn current(&self) -> Option<&Timeline> {
+    pub(crate) fn current(&self) -> Option<&Timeline> {
         self.project().data().timelines.get(&self.timeline)
     }
 
-    fn is_modified(&self) -> bool {
+    pub(crate) fn is_modified(&self) -> bool {
         *self.project() != self.saved
+    }
+
+    fn prepare(&mut self) {
+        self.player.prepare(self.editor.project(), &self.timeline);
+        self.player_status = self.player.status();
+    }
+
+    fn advance_playback(&mut self, context: &Context) {
+        self.player_status = self.player.status();
+        if self.player.is_playing() {
+            if let Some(picture) = self.player.next_picture() {
+                self.playhead = picture.frame;
+                match image(picture.size, &picture.pixels) {
+                    Ok(image) => {
+                        if picture.frame.is_multiple_of(LIGHT_EVERY) {
+                            self.backdrop.follow(&Light::of(&image));
+                        }
+                        let screen = self.screen.get_or_insert_with(|| {
+                            context.load_texture("screen", image.clone(), TextureOptions::LINEAR)
+                        });
+                        screen.set(image, TextureOptions::LINEAR);
+                        self.last = Some(screen.clone());
+                    }
+                    Err(error) => self.message = Some(error),
+                }
+            }
+            if !self.player.is_playing() {
+                self.wants_play = false;
+            }
+            context.request_repaint();
+            return;
+        }
+        match &self.player_status {
+            PlayerStatus::Preparing { .. } => {
+                context.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            PlayerStatus::Failed(_) => self.wants_play = false,
+            PlayerStatus::Ready => {
+                let is_dragging = context.input(|input| input.pointer.any_down());
+                if self.wants_play && is_dragging {
+                    context.request_repaint();
+                } else if self.wants_play {
+                    if let Err(error) = self.player.play(self.playhead) {
+                        self.message = Some(error);
+                        self.wants_play = false;
+                    }
+                    context.request_repaint();
+                }
+            }
+        }
+    }
+
+    /// While paused, shows the full-quality picture as soon as it is there.
+    fn update_picture(&mut self) {
+        if self.player.is_playing() {
+            return;
+        }
+        let key = self
+            .current()
+            .and_then(|timeline| self.preview_key(timeline))
+            .map(|(key, _)| key);
+        if let Some(Ok(still)) = key.and_then(|key| self.stills.get(&key)) {
+            self.last = Some(still.texture.clone());
+            self.backdrop.follow(&still.light);
+        }
     }
 
     fn perform(&mut self, action: Action, context: &Context) {
         self.message = None;
+        let before = (self.project().clone(), self.timeline.clone());
         match action {
             Action::ShowTimeline(id) => {
                 self.timeline = id;
                 self.playhead = 0;
                 self.selected = None;
+                self.last = None;
+                self.screen = None;
             }
-            Action::Seek(frame) => self.playhead = frame,
+            Action::Seek(frame) => {
+                // Playback goes on from there once the mouse is released.
+                self.player.pause();
+                self.playhead = frame;
+            }
             Action::Select(index) => self.selected = Some(index),
+            Action::TogglePlay => self.toggle_play(),
             Action::Edit(edit) => self.edit(edit),
             Action::MoveTo(from, to) => {
                 self.edit(Edit::MoveClip {
@@ -158,12 +253,35 @@ impl EditorView {
                 }
             }
         }
+        if (self.project(), &self.timeline) != (&before.0, &before.1) {
+            self.wants_play = false;
+            self.prepare();
+        }
         // An edit or an undo may have shortened the timeline.
         let (frames, clips) = self
             .current()
             .map_or((0, 0), |timeline| (timeline.frames(), timeline.clips.len()));
         self.playhead = self.playhead.min(frames.saturating_sub(1));
         self.selected = self.selected.filter(|index| *index < clips);
+    }
+
+    fn toggle_play(&mut self) {
+        if self.wants_play {
+            self.player.pause();
+            self.wants_play = false;
+            return;
+        }
+        if let PlayerStatus::Failed(error) = &self.player_status {
+            self.message = Some(error.clone());
+            return;
+        }
+        let last = self
+            .current()
+            .map_or(0, |timeline| timeline.frames().saturating_sub(1));
+        if self.playhead >= last {
+            self.playhead = 0;
+        }
+        self.wants_play = true;
     }
 
     fn edit(&mut self, edit: Edit) {
@@ -206,6 +324,9 @@ impl EditorView {
             if pressed(Modifiers::COMMAND, Key::S) {
                 actions.push(Action::Save);
             }
+            if pressed(Modifiers::NONE, Key::Space) {
+                actions.push(Action::TogglePlay);
+            }
             if pressed(Modifiers::NONE, Key::ArrowLeft) {
                 actions.push(Action::Seek(self.playhead.saturating_sub(1)));
             }
@@ -214,210 +335,6 @@ impl EditorView {
             }
         });
         actions
-    }
-
-    fn toolbar(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            for id in self.project().data().timelines.keys() {
-                if ui.selectable_label(*id == self.timeline, &id.0).clicked() {
-                    actions.push(Action::ShowTimeline(id.clone()));
-                }
-            }
-            ui.separator();
-            let mut button = |label, enabled, action| {
-                if ui.add_enabled(enabled, Button::new(label)).clicked() {
-                    actions.push(action);
-                }
-            };
-            button("Undo", self.editor.can_undo(), Action::Undo);
-            button("Redo", self.editor.can_redo(), Action::Redo);
-            button("Save", self.is_modified(), Action::Save);
-            if self.is_modified() {
-                ui.weak("Not saved");
-            }
-            if let Some(message) = &self.message {
-                ui.colored_label(ui.visuals().error_fg_color, message);
-            }
-        });
-        ui.add_space(4.0);
-    }
-
-    fn preview(&self, ui: &mut Ui) {
-        let Some(timeline) = self.current() else {
-            ui.weak("This project has no timeline.");
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.strong(time(timeline.rate, self.playhead));
-            ui.weak(format!(
-                "of {}, frame {}",
-                time(timeline.rate, timeline.frames()),
-                self.playhead
-            ));
-        });
-        let area = ui.available_rect_before_wrap();
-        let picture = fit(area, timeline);
-        ui.painter()
-            .rect_filled(picture, CornerRadius::ZERO, Color32::BLACK);
-        let still = self
-            .preview_key(timeline)
-            .and_then(|(key, _)| self.stills.get(&key));
-        match still {
-            Some(Ok(texture)) => {
-                ui.painter()
-                    .image(texture.id(), picture, FULL_PICTURE, Color32::WHITE);
-            }
-            Some(Err(error)) => {
-                ui.put(
-                    picture,
-                    egui::Label::new(RichText::new(error).color(PLAYHEAD)),
-                );
-            }
-            None if timeline.clips.is_empty() => {
-                ui.put(picture, egui::Label::new("Empty timeline"));
-            }
-            None => {
-                ui.put(picture, egui::Spinner::new());
-            }
-        }
-    }
-
-    fn strip(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let Some(timeline) = self.current() else {
-            return;
-        };
-        ui.add_space(4.0);
-        let total = timeline.frames();
-        let width = ui.available_width();
-        let (ruler, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
-        let across = ruler.x_range();
-        if let Some(pointer) = response.interact_pointer_pos() {
-            actions.push(Action::Seek(frame_at(pointer.x, total, across)));
-        }
-        ui.painter()
-            .rect_filled(ruler, CornerRadius::same(3), ui.visuals().faint_bg_color);
-
-        let (clips, _) = ui.allocate_exact_size(vec2(width, 130.0), Sense::hover());
-        let mut starts = timeline.placed_clips().map(|(start, _)| start).skip(1);
-        for (index, (start, clip)) in timeline.placed_clips().enumerate() {
-            let end = starts.next().unwrap_or(total);
-            let left = position(start, total, across);
-            let right = position(end, total, across);
-            let area = Rect::from_x_y_ranges(left..=right, clips.y_range()).shrink2(vec2(1.0, 0.0));
-            let (picture, label) = area.split_top_bottom_at_y(area.bottom() - 28.0);
-            ui.painter()
-                .rect_filled(picture, CornerRadius::ZERO, Color32::from_gray(40));
-            if let Some((key, _)) = self.thumbnail_key(timeline, index)
-                && let Some(Ok(texture)) = self.stills.get(&key)
-            {
-                ui.painter().with_clip_rect(picture).image(
-                    texture.id(),
-                    cover(picture, timeline),
-                    FULL_PICTURE,
-                    Color32::WHITE,
-                );
-            }
-            let selected = self.selected == Some(index);
-            let button = Button::selectable(selected, &clip.shot.0).truncate();
-            let clicked = ui.put(label, button).clicked()
-                || ui
-                    .interact(picture, Id::unique(("picture", index)), Sense::click())
-                    .clicked();
-            if clicked {
-                actions.push(Action::Select(index));
-                actions.push(Action::Seek(start));
-            }
-            if selected {
-                ui.painter().rect_stroke(
-                    picture,
-                    CornerRadius::ZERO,
-                    Stroke::new(2.0, ui.visuals().selection.stroke.color),
-                    StrokeKind::Inside,
-                );
-            }
-        }
-        if total > 0 {
-            let x = position(self.playhead, total, across);
-            ui.painter()
-                .vline(x, ruler.top()..=clips.bottom(), Stroke::new(2.0, PLAYHEAD));
-        }
-        ui.weak("Drag the bar to look through the video. Left and right arrows move one frame.");
-    }
-
-    fn inspector(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.add_space(6.0);
-        let data = self.project().data();
-        let selected = self.selected.and_then(|index| {
-            let timeline = self.current()?;
-            let clip = timeline.clips.get(index)?;
-            let shot = data.shots.get(&clip.shot)?;
-            let media = data.media.get(&shot.media)?;
-            Some((index, timeline, clip, shot, media))
-        });
-        let Some((index, timeline, clip, shot, media)) = selected else {
-            ui.weak("Click a clip to change it.");
-            return;
-        };
-        ui.heading(&clip.shot.0);
-        ui.label(format!("Source: {}", shot.media.0));
-        ui.label(format!(
-            "From {} to {}",
-            time(media.rate, shot.start),
-            time(media.rate, shot.end)
-        ));
-        ui.label(format!("On screen: {}", time(timeline.rate, clip.frames)));
-
-        ui.add_space(12.0);
-        ui.strong("Start in the source");
-        ui.horizontal(|ui| {
-            for (label, nanos, later) in [
-                ("-1 s", 1_000_000_000, false),
-                ("-0.1 s", 100_000_000, false),
-                ("+0.1 s", 100_000_000, true),
-                ("+1 s", 1_000_000_000, true),
-            ] {
-                if ui.button(label).clicked()
-                    && let Some(step) = media.rate.frame_at(nanos)
-                {
-                    actions.push(Action::Edit(Edit::SetShot {
-                        id: clip.shot.clone(),
-                        shot: shifted(shot, step, later),
-                    }));
-                }
-            }
-        });
-        let users: Vec<&str> = data
-            .timelines
-            .iter()
-            .filter(|(_, timeline)| timeline.clips.iter().any(|other| other.shot == clip.shot))
-            .map(|(id, _)| id.0.as_str())
-            .collect();
-        ui.weak(format!("Changes: {}", users.join(", ")));
-
-        ui.add_space(12.0);
-        ui.strong("Order");
-        ui.horizontal(|ui| {
-            let earlier = index.checked_sub(1);
-            let later = index
-                .checked_add(1)
-                .filter(|next| *next < timeline.clips.len());
-            for (label, target) in [("Move left", earlier), ("Move right", later)] {
-                let clicked = ui
-                    .add_enabled(target.is_some(), Button::new(label))
-                    .clicked();
-                if clicked && let Some(to) = target {
-                    actions.push(Action::MoveTo(index, to));
-                }
-            }
-        });
-        ui.add_space(12.0);
-        if ui.button("Remove clip").clicked() {
-            actions.push(Action::Edit(Edit::RemoveClip {
-                timeline: self.timeline.clone(),
-                at: index,
-            }));
-        }
     }
 
     /// Asks for the pictures on screen and frees the others.
@@ -454,7 +371,7 @@ impl EditorView {
     }
 
     /// The middle of the clip represents it best.
-    fn thumbnail_key(
+    pub(crate) fn thumbnail_key(
         &self,
         timeline: &Timeline,
         index: usize,
@@ -480,26 +397,8 @@ impl EditorView {
     }
 }
 
-fn confirm_close(context: &Context, actions: &mut Vec<Action>) {
-    Modal::new(Id::unique("confirm close")).show(context, |ui| {
-        ui.heading("Save your changes?");
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for (label, action) in [
-                ("Save and close", Action::SaveAndClose),
-                ("Close without saving", Action::CloseWithoutSaving),
-                ("Cancel", Action::KeepOpen),
-            ] {
-                if ui.button(label).clicked() {
-                    actions.push(action);
-                }
-            }
-        });
-    });
-}
-
 /// The same shot, taken earlier or later in its source. It never starts before the first frame.
-fn shifted(shot: &Shot, step: u64, later: bool) -> Shot {
+pub(crate) fn shifted(shot: &Shot, step: u64, later: bool) -> Shot {
     let move_frame = |frame: u64| {
         if later {
             frame.saturating_add(step)
@@ -515,7 +414,7 @@ fn shifted(shot: &Shot, step: u64, later: bool) -> Shot {
 }
 
 /// Minutes, seconds and hundredths.
-fn time(rate: FrameRate, frame: u64) -> String {
+pub(crate) fn time(rate: FrameRate, frame: u64) -> String {
     let Some(nanos) = rate.start_of(frame) else {
         return "?".to_owned();
     };
@@ -525,7 +424,7 @@ fn time(rate: FrameRate, frame: u64) -> String {
 }
 
 /// Picture size with the shape of the timeline and `side` pixels on the longest side.
-fn size(timeline: &Timeline, side: u32) -> (u32, u32) {
+pub(crate) fn size(timeline: &Timeline, side: u32) -> (u32, u32) {
     let longest = u64::from(timeline.width.max(timeline.height));
     let scale = |length: u32| {
         u64::from(length)
@@ -536,25 +435,4 @@ fn size(timeline: &Timeline, side: u32) -> (u32, u32) {
             .max(1)
     };
     (scale(timeline.width), scale(timeline.height))
-}
-
-/// Width divided by height.
-fn shape(timeline: &Timeline) -> f32 {
-    let (width, height) = size(timeline, PREVIEW_SIDE);
-    let side = |side: u32| u16::try_from(side).map_or(1.0, f32::from);
-    side(width) / side(height)
-}
-
-/// Largest centred rectangle with the shape of the timeline inside `area`.
-fn fit(area: Rect, timeline: &Timeline) -> Rect {
-    let shape = shape(timeline);
-    let width = area.width().min(area.height() * shape);
-    Rect::from_center_size(area.center(), vec2(width, width / shape))
-}
-
-/// Smallest centred rectangle with the shape of the timeline that covers `area`.
-fn cover(area: Rect, timeline: &Timeline) -> Rect {
-    let shape = shape(timeline);
-    let width = area.width().max(area.height() * shape);
-    Rect::from_center_size(area.center(), vec2(width, width / shape))
 }

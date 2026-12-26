@@ -4,3 +4,5 @@ allow-panic-in-tests = true
 allow-unwrap-in-tests = true
 # Proper nouns that are not code.
 doc-valid-idents = ["FFmpeg", ".."]
+# Screen geometry is made of `f32`, which cannot overflow or panic.
+arithmetic-side-effects-allowed = ["eframe::egui::Pos2", "eframe::egui::Vec2", "eframe::egui::Rect"]

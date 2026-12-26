@@ -5,13 +5,16 @@
     reason = "test helpers: clippy only exempts #[test] functions by itself"
 )]
 
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, ops::ControlFlow, path::Path, process::Command};
 
 use rushes_domain::{
     Clip, FORMAT, FrameRate, Media, MediaId, Music, Project, ProjectData, Shot, ShotId, Timeline,
     TimelineId,
 };
-use rushes_media::{RenderError, RenderRequest, probe, render, still};
+use rushes_media::{
+    PictureReader, Preview, PreviewRequest, RenderError, RenderRequest, SoundReader, preview,
+    probe, render, still,
+};
 
 const SOURCE_FRAMES: u64 = 50;
 
@@ -304,4 +307,98 @@ fn a_still_shows_the_requested_frame() {
         );
     }
     assert!(picture(500).is_err());
+}
+
+fn preview_of(folder: &Path, data: &ProjectData) -> Preview {
+    let project = Project::try_from(data.clone()).unwrap();
+    let request = PreviewRequest {
+        project: &project,
+        base: folder,
+        timeline: &TimelineId("main".into()),
+        cache: &folder.join("cache"),
+    };
+    preview(&request, |_, _| ControlFlow::Continue(()))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_preview_only_renders_what_changed_and_deletes_what_is_unused() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    let cache = folder.path().join("cache");
+    let clips = || -> Vec<String> {
+        names(&cache)
+            .into_iter()
+            .filter(|name| name.len() == 68 && name.contains(".nut"))
+            .collect()
+    };
+    let mut data = project(vec![clip("slow", 10, 0), clip("fast", 20, 0)]);
+
+    let first = preview_of(folder.path(), &data);
+    let before = clips();
+    assert_eq!((first.size, first.frames, before.len()), ((64, 36), 30, 2));
+    assert_eq!(preview_of(folder.path(), &data), first);
+    fs::write(cache.join("mine.mp4"), "not a preview").unwrap();
+
+    data.shots.get_mut(&ShotId("fast".into())).unwrap().start = 21;
+    let second = preview_of(folder.path(), &data);
+
+    let after = clips();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after.iter().filter(|name| before.contains(name)).count(), 1);
+    assert!(second.path.exists() && !first.path.exists());
+    assert!(cache.join("mine.mp4").exists());
+}
+
+#[test]
+fn a_preview_can_be_abandoned() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    let project = Project::try_from(project(vec![clip("slow", 10, 0)])).unwrap();
+    let request = PreviewRequest {
+        project: &project,
+        base: folder.path(),
+        timeline: &TimelineId("main".into()),
+        cache: &folder.path().join("cache"),
+    };
+
+    let result = preview(&request, |_, _| ControlFlow::Break(())).unwrap();
+
+    assert_eq!(result, None);
+}
+
+#[test]
+fn playback_starts_on_the_requested_frame_and_stops_at_the_end() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    ffmpeg(
+        folder.path(),
+        &["-f", "lavfi", "-i", "sine=duration=1", "music.wav"],
+    );
+    let mut data = project(vec![clip("slow", 10, 0), clip("fast", 25, 0)]);
+    data.music = Some(Music {
+        path: "music.wav".into(),
+        start_nanos: 0,
+    });
+    let preview = preview_of(folder.path(), &data);
+
+    let mut pictures = PictureReader::open(&preview, 12).unwrap();
+    let first = pictures.next_picture().unwrap().unwrap();
+    let mut count = 1;
+    while pictures.next_picture().unwrap().is_some() {
+        count += 1;
+    }
+
+    // Preview frame 12 is the third frame of `fast`, source frame 22.
+    let shown = f64::from(first[1]) * 219.0 / 255.0 / 4.0;
+    let expected = brightness(folder.path(), "source.mp4")[22];
+    assert!((shown - expected).abs() < 0.6, "{shown} {expected}");
+    assert_eq!(count, 23);
+    let samples = SoundReader::open(&preview, 12)
+        .unwrap()
+        .next_samples()
+        .unwrap()
+        .unwrap();
+    assert!(samples.iter().any(|sample| sample.abs() > 0.05));
 }

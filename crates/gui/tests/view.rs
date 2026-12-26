@@ -10,12 +10,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use eframe::egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use rushes_domain::{
     Clip, FORMAT, FrameRate, Media, MediaId, Project, ProjectData, Shot, ShotId, Timeline,
     TimelineId,
 };
-use rushes_gui::EditorView;
+use rushes_gui::{EditorView, Player, PlayerPicture, PlayerStatus, Services};
 
 fn project() -> Project {
     let rate = FrameRate::new(60, 1).unwrap();
@@ -64,6 +65,47 @@ fn project() -> Project {
     .unwrap()
 }
 
+/// Plays ten pictures, one per redraw.
+#[derive(Default)]
+struct TenPictures {
+    next: Option<u64>,
+    left: u8,
+}
+
+impl Player for TenPictures {
+    fn prepare(&mut self, _: &Project, _: &TimelineId) {
+        self.next = None;
+    }
+
+    fn status(&mut self) -> PlayerStatus {
+        PlayerStatus::Ready
+    }
+
+    fn play(&mut self, from: u64) -> Result<(), String> {
+        (self.next, self.left) = (Some(from), 10);
+        Ok(())
+    }
+
+    fn pause(&mut self) {
+        self.next = None;
+    }
+
+    fn is_playing(&self) -> bool {
+        self.next.is_some()
+    }
+
+    fn next_picture(&mut self) -> Option<PlayerPicture> {
+        let frame = self.next?;
+        self.left = self.left.saturating_sub(1);
+        self.next = (self.left > 0).then_some(frame.saturating_add(1));
+        Some(PlayerPicture {
+            frame,
+            size: (2, 2),
+            pixels: vec![128; 12],
+        })
+    }
+}
+
 /// The window, and the projects it has saved. Saving fails once `saved` holds two projects.
 fn window() -> (
     Harness<'static, Option<EditorView>>,
@@ -79,16 +121,20 @@ fn window() -> (
                 view.get_or_insert_with(|| {
                     EditorView::new(
                         ui.ctx(),
+                        "Holiday",
                         project(),
-                        Box::new(|_| Err("no pictures in tests".to_owned())),
-                        Box::new(move |project| {
-                            let mut log = log.lock().unwrap();
-                            if log.len() == 2 {
-                                return Err("the disk is full".to_owned());
-                            }
-                            log.push(project.clone());
-                            Ok(())
-                        }),
+                        Services {
+                            player: Box::new(TenPictures::default()),
+                            load: Box::new(|_| Err("no pictures in tests".to_owned())),
+                            save: Box::new(move |project| {
+                                let mut log = log.lock().unwrap();
+                                if log.len() == 2 {
+                                    return Err("the disk is full".to_owned());
+                                }
+                                log.push(project.clone());
+                                Ok(())
+                            }),
+                        },
                     )
                 })
                 .show(ui);
@@ -100,7 +146,7 @@ fn window() -> (
 }
 
 fn click(harness: &mut Harness<'_, Option<EditorView>>, label: &str) {
-    harness.get_by_label(label).click();
+    harness.get_by_role_and_label(Role::Button, label).click();
     harness.run_steps(3);
 }
 
@@ -186,4 +232,36 @@ fn saving_stores_the_project_and_a_failure_is_shown() {
 
     assert!(window.query_by_label("the disk is full").is_some());
     assert!(window.query_by_label("Not saved").is_some());
+}
+
+#[test]
+fn playback_moves_the_playhead_and_the_button_returns_to_play_at_the_end() {
+    let (mut window, _) = window();
+    let playhead =
+        |window: &Harness<'_, Option<EditorView>>| window.state().as_ref().unwrap().playhead();
+    click(&mut window, "ridge");
+    assert_eq!(playhead(&window), 100);
+
+    click(&mut window, "Play");
+    assert!(window.query_by_label("Pause").is_some());
+    window.run_steps(12);
+
+    assert_eq!(playhead(&window), 109);
+    assert!(window.query_by_label("Play").is_some());
+}
+
+#[test]
+fn pause_and_edits_stop_playback() {
+    for label in ["Pause", "+1 s"] {
+        let (mut window, _) = window();
+        click(&mut window, "ridge");
+        click(&mut window, "Play");
+
+        click(&mut window, label);
+        let stopped = window.state().as_ref().unwrap().playhead();
+        window.run_steps(5);
+
+        assert_eq!(window.state().as_ref().unwrap().playhead(), stopped);
+        assert!(window.query_by_label("Play").is_some());
+    }
 }

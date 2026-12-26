@@ -1,0 +1,20 @@
+[package]
+name = "rushes-playback"
+description = "Plays the preview of a timeline, with sound"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rodio.workspace = true
+rushes-domain.workspace = true
+rushes-media.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -9,4 +9,4 @@ Status: Accepted
 - Saving is explicit. It replaces the file in one step, and refuses if another program changed the file. Closing with unsaved changes asks first.
 
 ## Limits
-No playback or sound: the window shows still pictures. A dissolve shows only the incoming clip. Pictures come from the full-size sources, so moving through the video takes a moment; proxies will fix that.
+While paused, a dissolve shows only the incoming clip, and pictures come from the full-size sources, so moving through the video takes a moment. Playback is described in ADR 0008.
