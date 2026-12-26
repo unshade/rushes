@@ -72,7 +72,7 @@ fn wait_for_status(player: &mut Player) -> Status {
                 assert!(started.elapsed() < Duration::from_secs(60), "too slow");
                 sleep(Duration::from_millis(10));
             }
-            settled => return settled.clone(),
+            settled => return settled,
         }
     }
 }
@@ -83,7 +83,7 @@ fn a_timeline_plays_in_real_time_from_the_requested_frame() {
     let project = project(folder.path());
     let mut player = Player::new(folder.path().to_owned(), folder.path().join("cache"));
     player.prepare(&project, &TimelineId("main".into()));
-    assert!(matches!(wait_for_status(&mut player), Status::Ready(_)));
+    assert!(matches!(wait_for_status(&mut player), Status::Ready));
 
     player.play(15).unwrap();
     let started = Instant::now();
@@ -108,6 +108,7 @@ fn a_missing_source_is_explained_and_does_not_play() {
     player.prepare(&project, &TimelineId("main".into()));
 
     assert!(matches!(wait_for_status(&mut player), Status::Failed(_)));
-    player.play(0).unwrap();
+    assert!(!player.can_play(0));
+    assert!(player.play(0).is_err());
     assert!(!player.is_playing());
 }

@@ -2,17 +2,17 @@
 
 use rushes_domain::{Project, TimelineId};
 
-/// Whether a timeline can be played.
+/// Progress of the preview of a timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayerStatus {
-    /// Its preview is being made.
+    /// Clips are being made. Those ready can already be played.
     Preparing {
         /// Clips ready.
         done: usize,
-        /// Number of clips.
+        /// Number of clips, or 0 while it is unknown.
         total: usize,
     },
-    /// It can be played.
+    /// The whole timeline can be played.
     Ready,
     /// It cannot be played, for this reason.
     Failed(String),
@@ -33,9 +33,13 @@ pub struct PlayerPicture {
 pub trait Player {
     /// Gets a timeline ready, and stops playing.
     fn prepare(&mut self, project: &Project, timeline: &TimelineId);
-    /// Whether the timeline prepared last can be played.
+    /// Progress of the timeline prepared last.
     fn status(&mut self) -> PlayerStatus;
-    /// Plays from a timeline frame.
+    /// Tells which frame the user is looking at, so that its clip is made first.
+    fn look_at(&mut self, frame: u64);
+    /// Whether playback can start from a timeline frame.
+    fn can_play(&mut self, from: u64) -> bool;
+    /// Plays from a timeline frame, up to the end or the first clip that is not ready.
     ///
     /// # Errors
     /// Returns an explanation to show to the user.

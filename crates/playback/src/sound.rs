@@ -35,9 +35,7 @@ impl Sound {
     ///
     /// The system may take long to open them, so this happens in another thread.
     pub(crate) fn open(preview: &Preview, from: u64) -> Option<Self> {
-        if !preview.has_sound {
-            return None;
-        }
+        preview.music.as_ref()?;
         let playing = Arc::new(AtomicBool::new(false));
         let samples = Arc::new(AtomicU64::new(0));
         let (ready, opened) = channel();
@@ -90,7 +88,7 @@ fn open_speakers(
     playing: Arc<AtomicBool>,
     given: Arc<AtomicU64>,
 ) -> Option<MixerDeviceSink> {
-    let mut reader = SoundReader::open(preview, from).ok()?;
+    let mut reader = SoundReader::open(preview, from).ok()??;
     let mut speakers = DeviceSinkBuilder::open_default_sink().ok()?;
     speakers.log_on_drop(false);
     let (sender, blocks) = sync_channel(BLOCKS_AHEAD);

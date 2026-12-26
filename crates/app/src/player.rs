@@ -32,13 +32,18 @@ impl rushes_gui::Player for WindowPlayer {
 
     fn status(&mut self) -> PlayerStatus {
         match self.0.status() {
-            Status::Preparing { done, total } => PlayerStatus::Preparing {
-                done: *done,
-                total: *total,
-            },
-            Status::Ready(_) => PlayerStatus::Ready,
-            Status::Failed(reason) => PlayerStatus::Failed(reason.clone()),
+            Status::Preparing { done, total } => PlayerStatus::Preparing { done, total },
+            Status::Ready => PlayerStatus::Ready,
+            Status::Failed(reason) => PlayerStatus::Failed(reason),
         }
+    }
+
+    fn look_at(&mut self, frame: u64) {
+        self.0.look_at(frame);
+    }
+
+    fn can_play(&mut self, from: u64) -> bool {
+        self.0.can_play(from)
     }
 
     fn play(&mut self, from: u64) -> Result<(), String> {

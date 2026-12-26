@@ -8,7 +8,7 @@ mod still;
 mod stream;
 
 pub use ffmpeg::MediaError;
-pub use preview::{Preview, PreviewRequest, preview};
+pub use preview::{Preview, PreviewClip, PreviewRequest, delete_unused, prepare_clip};
 pub use probe::{VideoInfo, probe};
 pub use render::{RenderError, RenderRequest, render};
 pub use still::still;

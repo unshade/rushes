@@ -5,15 +5,15 @@
     reason = "test helpers: clippy only exempts #[test] functions by itself"
 )]
 
-use std::{collections::BTreeMap, fs, ops::ControlFlow, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use rushes_domain::{
     Clip, FORMAT, FrameRate, Media, MediaId, Music, Project, ProjectData, Shot, ShotId, Timeline,
     TimelineId,
 };
 use rushes_media::{
-    PictureReader, Preview, PreviewRequest, RenderError, RenderRequest, SoundReader, preview,
-    probe, render, still,
+    PictureReader, Preview, PreviewRequest, RenderError, RenderRequest, SoundReader, delete_unused,
+    prepare_clip, probe, render, still,
 };
 
 const SOURCE_FRAMES: u64 = 50;
@@ -309,7 +309,8 @@ fn a_still_shows_the_requested_frame() {
     assert!(picture(500).is_err());
 }
 
-fn preview_of(folder: &Path, data: &ProjectData) -> Preview {
+/// Describes the preview of a project and makes the clips in `ready`.
+fn preview_of(folder: &Path, data: &ProjectData, ready: &[usize]) -> Preview {
     let project = Project::try_from(data.clone()).unwrap();
     let request = PreviewRequest {
         project: &project,
@@ -317,88 +318,129 @@ fn preview_of(folder: &Path, data: &ProjectData) -> Preview {
         timeline: &TimelineId("main".into()),
         cache: &folder.join("cache"),
     };
-    preview(&request, |_, _| ControlFlow::Continue(()))
-        .unwrap()
-        .unwrap()
+    let preview = Preview::plan(&request).unwrap();
+    for index in ready {
+        prepare_clip(&request, &preview, *index, 0).unwrap();
+    }
+    delete_unused(&request).unwrap();
+    preview
+}
+
+/// Brightness of the pictures played from frame `from`, in source frames.
+fn played(preview: &Preview, from: u64) -> Vec<f64> {
+    let mut reader = PictureReader::new(preview, from).unwrap();
+    std::iter::from_fn(|| reader.next_picture().unwrap())
+        .map(|pixels| f64::from(pixels[1]) * 219.0 / 255.0 / 4.0)
+        .collect()
 }
 
 #[test]
-fn a_preview_only_renders_what_changed_and_deletes_what_is_unused() {
+fn an_edit_only_changes_the_preview_of_its_clip() {
     let folder = tempfile::tempdir().unwrap();
     create_source(folder.path());
-    let cache = folder.path().join("cache");
-    let clips = || -> Vec<String> {
-        names(&cache)
-            .into_iter()
-            .filter(|name| name.len() == 68 && name.contains(".nut"))
-            .collect()
-    };
     let mut data = project(vec![clip("slow", 10, 0), clip("fast", 20, 0)]);
-
-    let first = preview_of(folder.path(), &data);
-    let before = clips();
-    assert_eq!((first.size, first.frames, before.len()), ((64, 36), 30, 2));
-    assert_eq!(preview_of(folder.path(), &data), first);
-    fs::write(cache.join("mine.mp4"), "not a preview").unwrap();
+    let first = preview_of(folder.path(), &data, &[0, 1]);
+    fs::write(folder.path().join("cache/mine.mp4"), "not a preview").unwrap();
 
     data.shots.get_mut(&ShotId("fast".into())).unwrap().start = 21;
-    let second = preview_of(folder.path(), &data);
+    let second = preview_of(folder.path(), &data, &[]);
 
-    let after = clips();
-    assert_eq!(after.len(), 2);
-    assert_eq!(after.iter().filter(|name| before.contains(name)).count(), 1);
-    assert!(second.path.exists() && !first.path.exists());
-    assert!(cache.join("mine.mp4").exists());
+    assert_eq!(first.clips[0], second.clips[0]);
+    assert!(second.clips[0].path.exists());
+    assert_ne!(first.clips[1].path, second.clips[1].path);
+    assert!(!first.clips[1].path.exists(), "it is not used any more");
+    assert!(folder.path().join("cache/mine.mp4").exists());
 }
 
 #[test]
-fn a_preview_can_be_abandoned() {
+fn moving_a_clip_or_changing_a_dissolve_makes_nothing_new() {
     let folder = tempfile::tempdir().unwrap();
     create_source(folder.path());
-    let project = Project::try_from(project(vec![clip("slow", 10, 0)])).unwrap();
-    let request = PreviewRequest {
-        project: &project,
-        base: folder.path(),
-        timeline: &TimelineId("main".into()),
-        cache: &folder.path().join("cache"),
-    };
+    let before = project(vec![clip("slow", 10, 0), clip("fast", 20, 0)]);
+    let after = project(vec![clip("fast", 20, 0), clip("slow", 10, 5)]);
+    preview_of(folder.path(), &before, &[0, 1]);
 
-    let result = preview(&request, |_, _| ControlFlow::Break(())).unwrap();
+    let preview = preview_of(folder.path(), &after, &[]);
 
-    assert_eq!(result, None);
+    assert!(preview.clips.iter().all(|clip| clip.path.exists()));
 }
 
 #[test]
-fn playback_starts_on_the_requested_frame_and_stops_at_the_end() {
+fn playback_looks_like_the_final_video() {
     let folder = tempfile::tempdir().unwrap();
     create_source(folder.path());
+    let clips = vec![
+        clip("slow", 20, 0),
+        clip("fast", 25, 10),
+        clip("slow", 10, 0),
+    ];
+    let data = project(clips);
+    render_to(folder.path(), data.clone(), "out.mp4").unwrap();
+    let expected = brightness(folder.path(), "out.mp4");
+
+    let preview = preview_of(folder.path(), &data, &[0, 1, 2]);
+
+    // From the start, in the middle of the dissolve, and after a cut.
+    for from in [0_usize, 14, 37] {
+        let shown = played(&preview, u64::try_from(from).unwrap());
+        assert_eq!(shown.len(), 45 - from);
+        for (offset, (shown, expected)) in shown.iter().zip(&expected[from..]).enumerate() {
+            assert!(
+                (shown - expected).abs() < 0.7,
+                "from {from}, picture {offset}: {shown}, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn playback_stops_at_a_clip_that_is_not_ready() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    let data = project(vec![clip("slow", 10, 0), clip("fast", 20, 0)]);
+
+    let preview = preview_of(folder.path(), &data, &[0]);
+
+    assert_eq!(played(&preview, 4).len(), 6);
+    assert_eq!(played(&preview, 12).len(), 0);
+}
+
+#[test]
+fn sound_follows_the_music_and_lasts_as_long_as_the_video() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    // Half a second of silence, then a tone until the end of the first second.
     ffmpeg(
         folder.path(),
-        &["-f", "lavfi", "-i", "sine=duration=1", "music.wav"],
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1,volume=0:enable='lt(t,0.5)'",
+            "music.wav",
+        ],
     );
-    let mut data = project(vec![clip("slow", 10, 0), clip("fast", 25, 0)]);
+    let mut data = project(vec![clip("slow", 90, 0)]);
     data.music = Some(Music {
         path: "music.wav".into(),
         start_nanos: 0,
     });
-    let preview = preview_of(folder.path(), &data);
+    let preview = preview_of(folder.path(), &data, &[]);
+    let samples = |from| {
+        let mut reader = SoundReader::open(&preview, from).unwrap().unwrap();
+        std::iter::from_fn(move || reader.next_samples().unwrap())
+            .flatten()
+            .collect::<Vec<f32>>()
+    };
+    let is_loud = |samples: &[f32]| samples.iter().any(|sample| sample.abs() > 0.05);
 
-    let mut pictures = PictureReader::open(&preview, 12).unwrap();
-    let first = pictures.next_picture().unwrap().unwrap();
-    let mut count = 1;
-    while pictures.next_picture().unwrap().is_some() {
-        count += 1;
-    }
+    let (start, tone) = (samples(0), samples(36));
 
-    // Preview frame 12 is the third frame of `fast`, source frame 22.
-    let shown = f64::from(first[1]) * 219.0 / 255.0 / 4.0;
-    let expected = brightness(folder.path(), "source.mp4")[22];
-    assert!((shown - expected).abs() < 0.6, "{shown} {expected}");
-    assert_eq!(count, 23);
-    let samples = SoundReader::open(&preview, 12)
-        .unwrap()
-        .next_samples()
-        .unwrap()
-        .unwrap();
-    assert!(samples.iter().any(|sample| sample.abs() > 0.05));
+    assert!(!is_loud(&start[..2048]) && is_loud(&tone[..2048]));
+    // 1.5 s of two channels, less an incomplete block.
+    assert!(
+        (144_000 - 2048..=144_000).contains(&start.len()),
+        "{}",
+        start.len()
+    );
 }

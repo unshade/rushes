@@ -201,6 +201,12 @@ impl EditorView {
             let spinner = Rect::from_center_size(screen.center(), vec2(28.0, 28.0));
             ui.put(spinner, Spinner::new().color(TEXT));
         }
+        if self.is_waiting() && self.last.is_some() {
+            let place = Rect::from_center_size(screen.center(), vec2(36.0, 36.0));
+            ui.painter()
+                .circle_filled(place.center(), 34.0, Color32::from_black_alpha(140));
+            ui.put(place, Spinner::new().size(30.0).color(TEXT));
+        }
         ui.painter().rect_stroke(
             screen,
             RADIUS,

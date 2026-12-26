@@ -44,7 +44,7 @@ pub(crate) struct Playing {
 
 impl Playing {
     pub(crate) fn start(preview: &Preview, from: u64) -> Result<Self, String> {
-        let mut reader = PictureReader::open(preview, from).map_err(|error| error.to_string())?;
+        let mut reader = PictureReader::new(preview, from).map_err(|error| error.to_string())?;
         let (sender, pictures) = sync_channel(PICTURES_AHEAD);
         // Ends when the video does, or when `pictures` is dropped.
         thread::spawn(move || {
