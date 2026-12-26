@@ -55,6 +55,23 @@ pub struct Shot {
     pub end: u64,
 }
 
+impl Shot {
+    /// Source frame shown `offset` frames into a clip that stretches this shot over `frames`.
+    ///
+    /// Returns `None` when the clip is empty or the offset is outside of it.
+    #[must_use]
+    pub fn source_frame(&self, offset: u64, frames: u64) -> Option<u64> {
+        if offset >= frames {
+            return None;
+        }
+        let length = u128::from(self.end.checked_sub(self.start)?);
+        let advance = u128::from(offset)
+            .checked_mul(length)?
+            .checked_div(u128::from(frames))?;
+        self.start.checked_add(u64::try_from(advance).ok()?)
+    }
+}
+
 /// One use of a shot in a timeline. The shot is retimed to fill `frames`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +107,21 @@ impl Timeline {
             *end = start.saturating_add(clip.frames);
             Some((start, clip))
         })
+    }
+
+    /// Position of the clip on screen at `frame`, and how many frames into that clip it is.
+    ///
+    /// During a dissolve this is the incoming clip.
+    #[must_use]
+    pub fn clip_at(&self, frame: u64) -> Option<(usize, u64)> {
+        if frame >= self.frames() {
+            return None;
+        }
+        self.placed_clips()
+            .enumerate()
+            .take_while(|(_, (start, _))| *start <= frame)
+            .last()
+            .and_then(|(index, (start, _))| Some((index, frame.checked_sub(start)?)))
     }
 
     /// Total length in frames.
@@ -353,6 +385,41 @@ mod tests {
 
         assert_eq!(starts, [0, 80, 160]);
         assert_eq!(timeline.frames(), 210);
+    }
+
+    #[test]
+    fn clip_at_prefers_the_incoming_clip_of_a_dissolve() {
+        let data = data(vec![clip(100, 0), clip(80, 20)]);
+        let timeline = &data.timelines[&TimelineId("classic".into())];
+
+        for (frame, expected) in [
+            (0, Some((0, 0))),
+            (79, Some((0, 79))),
+            (80, Some((1, 0))),
+            (159, Some((1, 79))),
+            (160, None),
+        ] {
+            assert_eq!(timeline.clip_at(frame), expected);
+        }
+    }
+
+    #[test]
+    fn source_frame_spreads_the_shot_over_the_clip() {
+        let shot = Shot {
+            media: MediaId("a".into()),
+            start: 100,
+            end: 150,
+        };
+
+        for (offset, frames, expected) in [
+            (0, 20, Some(100)),
+            (1, 20, Some(102)),
+            (19, 20, Some(147)),
+            (20, 20, None),
+            (0, 0, None),
+        ] {
+            assert_eq!(shot.source_frame(offset, frames), expected);
+        }
     }
 
     #[test]

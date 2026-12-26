@@ -2,7 +2,7 @@
 
 An AI-assisted video editor: give it rushes and a music track, let an AI agent propose an edit over MCP, review it in a GUI, comment, and render.
 
-**Status: early development.** It can render simple cuts, dissolves and music from a project file. No effects, grading or editor window yet. Targets macOS, Windows and Linux.
+**Status: early development.** It can render simple cuts, dissolves and music from a project file. A first editor window shows the timeline and edits clips. No playback, effects or grading yet. Targets macOS, Windows and Linux.
 
 ## Development
 
@@ -12,6 +12,7 @@ Needs [FFmpeg](https://ffmpeg.org) with x264, [rustup](https://rustup.rs) and ei
 ./scripts/task tools   # once
 ./scripts/task ci      # lint, tests, dependency checks
 ./scripts/task run -- check examples/chablais.json
+./scripts/task run -- open my-project.json
 ./scripts/task run -- render my-project.json classic preview.mp4 --max-side 1920
 ```
 

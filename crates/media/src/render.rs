@@ -126,7 +126,7 @@ pub fn render(
 }
 
 const JOINED: &str = "joined.mp4";
-const LUT: &str = "lut.cube";
+pub(crate) const LUT: &str = "lut.cube";
 /// Loud tracks exceed full scale once decoded, which crackles. Silence fills a track that is short.
 const AUDIO: &str = "alimiter=limit=0.89:level=false,apad";
 
@@ -193,13 +193,13 @@ fn format(timeline: &Timeline, max_side: Option<u32>) -> Result<Format, RenderEr
 }
 
 /// Seconds with nine decimals, computed without floating-point numbers.
-fn seconds(nanos: u64) -> String {
+pub(crate) fn seconds(nanos: u64) -> String {
     let duration = std::time::Duration::from_nanos(nanos);
     format!("{}.{:09}", duration.as_secs(), duration.subsec_nanos())
 }
 
 /// Position just before `frame`, so that seeking lands on it and never on the next one.
-fn seek_position(rate: FrameRate, frame: u64) -> Option<u64> {
+pub(crate) fn seek_position(rate: FrameRate, frame: u64) -> Option<u64> {
     let start = rate.start_of(frame)?;
     let half_frame = rate.start_of(1)?.checked_div(2)?;
     Some(start.saturating_sub(half_frame))
@@ -398,7 +398,7 @@ fn expect_frames(what: &str, path: &Path, expected: u64) -> Result<(), RenderErr
     }
 }
 
-fn strings(arguments: &[&str]) -> Vec<OsString> {
+pub(crate) fn strings(arguments: &[&str]) -> Vec<OsString> {
     arguments.iter().map(OsString::from).collect()
 }
 

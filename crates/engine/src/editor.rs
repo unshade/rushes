@@ -45,6 +45,18 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether there is an edit to undo.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether there is an undone edit to make again.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// Goes back one edit. Returns `false` when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
         let Some(previous) = self.undo.pop() else {

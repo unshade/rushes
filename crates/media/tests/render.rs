@@ -11,7 +11,7 @@ use rushes_domain::{
     Clip, FORMAT, FrameRate, Media, MediaId, Music, Project, ProjectData, Shot, ShotId, Timeline,
     TimelineId,
 };
-use rushes_media::{RenderError, RenderRequest, probe, render};
+use rushes_media::{RenderError, RenderRequest, probe, render, still};
 
 const SOURCE_FRAMES: u64 = 50;
 
@@ -280,4 +280,28 @@ fn a_file_that_is_not_a_video_is_refused() {
     fs::write(&path, "hello").unwrap();
 
     assert!(probe(&path).is_err());
+}
+
+#[test]
+fn a_still_shows_the_requested_frame() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    let data = project(vec![]);
+    let media = &data.media[&MediaId("source".into())];
+
+    let picture = |frame| still(folder.path(), media, frame, (32, 18));
+
+    let source = brightness(folder.path(), "source.mp4");
+    for frame in [0_u32, 7, 30, 49] {
+        let pixels = picture(u64::from(frame)).unwrap();
+        assert_eq!(pixels.len(), 32 * 18 * 3);
+        // Green carries most of the brightness.
+        let shown = f64::from(pixels[1]) * 219.0 / 255.0 / 4.0;
+        let expected = source[usize::try_from(frame).unwrap()];
+        assert!(
+            (shown - expected).abs() < 0.45,
+            "{frame}: {shown} {expected}"
+        );
+    }
+    assert!(picture(500).is_err());
 }

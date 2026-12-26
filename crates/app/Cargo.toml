@@ -12,12 +12,13 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rushes-domain.workspace = true
+rushes-gui.workspace = true
 rushes-media.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true
