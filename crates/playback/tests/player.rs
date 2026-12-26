@@ -13,7 +13,7 @@ use std::{
 };
 
 use rushes_domain::{
-    Clip, FORMAT, FrameRate, Media, MediaId, Project, ProjectData, Shot, ShotId, Timeline,
+    Clip, FORMAT, FrameRate, Look, Media, MediaId, Project, ProjectData, Shot, ShotId, Timeline,
     TimelineId,
 };
 use rushes_playback::{Player, Status};
@@ -38,6 +38,7 @@ fn project(folder: &Path) -> Project {
                 lut: None,
             },
         )]),
+        luts: BTreeMap::new(),
         music: None,
         shots: BTreeMap::from([(
             ShotId("s".into()),
@@ -45,6 +46,7 @@ fn project(folder: &Path) -> Project {
                 media: MediaId("a".into()),
                 start: 0,
                 end: 30,
+                look: Look::default(),
             },
         )]),
         timelines: BTreeMap::from([(

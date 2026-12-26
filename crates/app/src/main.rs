@@ -2,6 +2,7 @@
 
 mod agent;
 mod link;
+mod luts;
 mod player;
 mod project_file;
 
@@ -139,6 +140,7 @@ fn check(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
 fn mcp() -> anyhow::Result<()> {
     let window = agent::OpenWindow {
         address: link::address()?,
+        luts: luts::Library::open()?,
     };
     rushes_mcp::serve(window).map_err(|error| anyhow::anyhow!(error))
 }
@@ -149,6 +151,14 @@ fn open(path: &Path) -> anyhow::Result<()> {
     let player = player::open(&file)?;
     let project_file = file.path().to_owned();
     let services = rushes_gui::Services {
+        luts: Box::new(luts::Library::open()?),
+        choose_lut: Box::new(|| {
+            rfd::FileDialog::new()
+                .set_title("Install a LUT")
+                .add_filter("LUT", &["cube", "CUBE"])
+                .pick_file()
+        }),
+        folder: file.folder().to_owned(),
         listen: Box::new(move |wake| {
             link::address()
                 .and_then(|address| link::listen(&address, project_file, wake))
@@ -156,8 +166,14 @@ fn open(path: &Path) -> anyhow::Result<()> {
         }),
         player: Box::new(player),
         load: Box::new(move |request| {
-            rushes_media::still(&folder, &request.media, request.frame, request.size)
-                .map_err(|error| error.to_string())
+            rushes_media::still(
+                &folder,
+                &request.media,
+                &request.grade,
+                request.frame,
+                request.size,
+            )
+            .map_err(|error| error.to_string())
         }),
         save: Box::new(move |project| file.save(project).map_err(|error| format!("{error:#}"))),
     };

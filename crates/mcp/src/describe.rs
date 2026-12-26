@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use rushes_domain::{Clip, FrameRate, Project, Shot, Timeline};
+use rushes_domain::{Clip, FrameRate, Look, Project, Shot, Timeline};
 use rushes_engine::Snapshot;
 use serde::Serialize;
 
@@ -14,7 +14,7 @@ pub(crate) struct Description<'a> {
     user_is_looking_at: LookingAt<'a>,
     timelines: BTreeMap<&'a str, TimelineInfo<'a>>,
     shots: BTreeMap<&'a str, ShotInfo<'a>>,
-    media: BTreeMap<&'a str, MediaInfo>,
+    media: BTreeMap<&'a str, MediaInfo<'a>>,
     music: Option<MusicInfo>,
 }
 
@@ -48,12 +48,16 @@ struct ShotInfo<'a> {
     media: &'a str,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
+    /// Left out when it changes nothing.
+    #[serde(skip_serializing_if = "Look::is_neutral")]
+    look: &'a Look,
 }
 
 #[derive(Serialize)]
-struct MediaInfo {
+struct MediaInfo<'a> {
     file: String,
     length_ms: Option<u64>,
+    camera_lut: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -92,6 +96,7 @@ impl<'a> Description<'a> {
                         media: &shot.media.0,
                         start_ms: rate.and_then(|rate| to_ms(rate, shot.start)),
                         end_ms: rate.and_then(|rate| to_ms(rate, shot.end)),
+                        look: &shot.look,
                     };
                     (id.0.as_str(), info)
                 })
@@ -103,6 +108,7 @@ impl<'a> Description<'a> {
                     let info = MediaInfo {
                         file: media.path.display().to_string(),
                         length_ms: to_ms(media.rate, media.frames),
+                        camera_lut: media.lut_name(),
                     };
                     (id.0.as_str(), info)
                 })
@@ -134,7 +140,9 @@ fn describe<'a>(project: &'a Project, timeline: &'a Timeline) -> TimelineInfo<'a
 }
 
 fn speed(project: &Project, rate: FrameRate, clip: &Clip) -> Option<u64> {
-    let Shot { media, start, end } = project.data().shots.get(&clip.shot)?;
+    let Shot {
+        media, start, end, ..
+    } = project.data().shots.get(&clip.shot)?;
     let media = project.data().media.get(media)?;
     let source = media.rate.start_of(end.checked_sub(*start)?)?;
     source

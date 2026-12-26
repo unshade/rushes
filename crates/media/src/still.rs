@@ -1,29 +1,29 @@
 //! Reads one picture of a source video.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
-use rushes_domain::Media;
+use rushes_domain::{Grade, Media};
 
 use crate::{
     RenderError,
     ffmpeg::{file_argument, run},
+    grade,
     render::{seconds, seek_position, strings},
 };
 
-const LUT: &str = "lut.cube";
-
-/// Reads source frame `frame`, cropped to `width` x `height`, as rows of red, green, blue bytes.
+/// Reads source frame `frame` with the colours of `grade`, cropped to `width` x `height`, as rows of red, green, blue bytes.
 ///
 /// # Errors
 /// Returns [`RenderError`] when FFmpeg fails or the frame does not exist.
 pub fn still(
     base: &Path,
     media: &Media,
+    grade: &Grade,
     frame: u64,
     (width, height): (u32, u32),
 ) -> Result<Vec<u8>, RenderError> {
     let output = ["-f", "rawvideo", "-pix_fmt", "rgb24"];
-    let pixels = read(base, media, frame, (width, height), &output)?;
+    let pixels = read(base, media, grade, frame, (width, height), &output)?;
     let expected = u64::from(width)
         .checked_mul(u64::from(height))
         .and_then(|count| count.checked_mul(3))
@@ -42,6 +42,7 @@ pub fn still(
 pub fn still_jpeg(
     base: &Path,
     media: &Media,
+    grade: &Grade,
     frame: u64,
     size: (u32, u32),
 ) -> Result<Vec<u8>, RenderError> {
@@ -55,7 +56,7 @@ pub fn still_jpeg(
         "-pix_fmt",
         "yuvj420p",
     ];
-    let file = read(base, media, frame, size, &output)?;
+    let file = read(base, media, grade, frame, size, &output)?;
     if file.is_empty() {
         return Err(wrong_length(frame, 1, 0));
     }
@@ -73,6 +74,7 @@ fn wrong_length(frame: u64, expected: u64, actual: u64) -> RenderError {
 fn read(
     base: &Path,
     media: &Media,
+    grade: &Grade,
     frame: u64,
     (width, height): (u32, u32),
     output: &[&str],
@@ -84,10 +86,9 @@ fn read(
         "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},\
          format=gbrp10le"
     );
-    if let Some(lut) = &media.lut {
-        fs::copy(base.join(lut), work.path().join(LUT))?;
-        filter.push_str(",lut3d=");
-        filter.push_str(LUT);
+    if let Some(colours) = grade::filters(grade, &base, work.path(), (width, height))? {
+        filter.push(',');
+        filter.push_str(&colours);
     }
     let mut arguments = strings(&["-v", "error", "-ss", &seconds(seek), "-i"]);
     arguments.push(file_argument(&base.join(&media.path)));

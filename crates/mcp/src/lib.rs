@@ -11,8 +11,8 @@ use std::{
 };
 
 use rmcp::ServiceExt;
-use rushes_domain::Media;
-use rushes_engine::{Request, Snapshot};
+use rushes_domain::{Grade, Media};
+use rushes_engine::{LutLibrary, Request, Snapshot};
 
 pub use tools::Tools;
 
@@ -32,9 +32,13 @@ pub trait Window: Send + Sync + 'static {
         &self,
         project_file: &Path,
         media: &Media,
+        grade: &Grade,
         frame: u64,
         size: (u32, u32),
     ) -> Result<Vec<u8>, String>;
+
+    /// Colour tables installed on this computer.
+    fn luts(&self) -> &dyn LutLibrary;
 }
 
 /// Serves an agent over the standard input and output, until it leaves.

@@ -7,7 +7,7 @@ use std::{
 };
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
-use rushes_domain::{Media, MediaId};
+use rushes_domain::{Grade, Media, MediaId};
 
 use crate::light::Light;
 
@@ -16,6 +16,8 @@ use crate::light::Light;
 pub struct StillRequest {
     /// Source video.
     pub media: Media,
+    /// Colours.
+    pub grade: Grade,
     /// Source frame.
     pub frame: u64,
     /// Width and height in pixels.
@@ -25,8 +27,8 @@ pub struct StillRequest {
 /// Reads a picture as rows of red, green, blue bytes, or explains why it cannot.
 pub type LoadStill = dyn Fn(&StillRequest) -> Result<Vec<u8>, String> + Send;
 
-/// What identifies a picture: video, frame, size.
-pub(crate) type Key = (MediaId, u64, (u32, u32));
+/// What identifies a picture: video, frame, size, colours.
+pub(crate) type Key = (MediaId, u64, (u32, u32), Grade);
 
 type Loaded = (Key, Result<(ColorImage, Light), String>);
 
@@ -96,6 +98,7 @@ impl Stills {
         }
         let request = StillRequest {
             media: media.clone(),
+            grade: key.3.clone(),
             frame: key.1,
             size: key.2,
         };

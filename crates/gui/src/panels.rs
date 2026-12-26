@@ -12,7 +12,7 @@ use crate::{
     player::PlayerStatus,
     theme::{self, ALERT, Icon, RADIUS, TEXT, WEAK, card, icon_button, picture, primary, title},
     timeline::{frame_at, position},
-    view::{Action, EditorView, time},
+    view::{Action, EditorView, Tab, time},
 };
 
 const GAP: f32 = 12.0;
@@ -96,6 +96,7 @@ impl EditorView {
         };
         let playing = timeline.clip_at(self.playhead).map(|(index, _)| index);
         ScrollArea::vertical()
+            .id_salt("clips")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -248,17 +249,51 @@ impl EditorView {
             ui.weak("Choose a clip to change it.");
             return;
         };
+        ScrollArea::vertical()
+            .id_salt("settings")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.clip_settings(ui, &selected, actions));
+    }
+
+    fn clip_settings(&self, ui: &mut Ui, selected: &Selected<'_>, actions: &mut Vec<Action>) {
+        let Selected {
+            index,
+            timeline,
+            clip,
+            shot,
+            ..
+        } = *selected;
+        let (cover, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+        self.thumbnail(ui, timeline, index, cover, CornerRadius::same(12));
+        ui.add_space(4.0);
+        ui.label(title(&clip.shot.0, 18.0));
+        ui.horizontal(|ui| {
+            for (tab, name) in [(Tab::Cut, "Cut"), (Tab::Look, "Look")] {
+                let button = if self.tab == tab {
+                    primary(name)
+                } else {
+                    Button::new(name)
+                };
+                if ui.add(button).clicked() {
+                    actions.push(Action::ShowTab(tab));
+                }
+            }
+        });
+        ui.add_space(6.0);
+        match self.tab {
+            Tab::Cut => self.cut(ui, selected, actions),
+            Tab::Look => self.look(ui, timeline, &clip.shot, shot, actions),
+        }
+    }
+
+    fn cut(&self, ui: &mut Ui, selected: &Selected<'_>, actions: &mut Vec<Action>) {
         let Selected {
             index,
             timeline,
             clip,
             shot,
             media,
-        } = selected;
-        let (cover, _) = ui.allocate_exact_size(vec2(ui.available_width(), 126.0), Sense::hover());
-        self.thumbnail(ui, timeline, index, cover, CornerRadius::same(12));
-        ui.add_space(4.0);
-        ui.label(title(&clip.shot.0, 18.0));
+        } = *selected;
         ui.weak(format!(
             "Source {}, {} to {}",
             shot.media.0,

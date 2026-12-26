@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 use rushes_domain::{
-    Clip, FORMAT, FrameRate, Media, MediaId, Project, ProjectData, ProjectError, Shot, ShotId,
-    Timeline, TimelineId,
+    Clip, FORMAT, FrameRate, Look, LutId, Media, MediaId, Project, ProjectData, ProjectError, Shot,
+    ShotId, Timeline, TimelineId,
 };
-use rushes_engine::{Edit, EditError, Editor};
+use rushes_engine::{Edit, EditError, Editor, LookChange, LutChoice};
 
 fn classic() -> TimelineId {
     TimelineId("classic".into())
@@ -23,6 +23,7 @@ fn shot(start: u64, end: u64) -> Shot {
         media: MediaId("a".into()),
         start,
         end,
+        look: Look::default(),
     }
 }
 
@@ -49,6 +50,7 @@ fn project() -> Project {
                 lut: None,
             },
         )]),
+        luts: BTreeMap::new(),
         music: None,
         shots: names
             .iter()
@@ -315,6 +317,46 @@ fn the_revision_only_changes_with_the_project() {
     assert!(has_changed(&editor));
 }
 
+#[test]
+fn changing_one_colour_setting_keeps_the_others() {
+    let change = |change| Edit::ChangeLook {
+        id: ShotId("a".into()),
+        change,
+    };
+    let look = |editor: &Editor| {
+        editor.project().data().shots[&ShotId("a".into())]
+            .look
+            .clone()
+    };
+    let mut editor = Editor::new(project());
+    let teal = LutId("teal".into());
+
+    let use_teal = change(LookChange {
+        lut: Some(LutChoice::Use(teal.clone())),
+        ..LookChange::default()
+    });
+    assert!(
+        editor.apply(use_teal.clone()).is_err(),
+        "not in the project"
+    );
+    let add = Edit::AddLut {
+        id: teal.clone(),
+        path: "luts/teal.cube".into(),
+    };
+    editor.apply_all(vec![add, use_teal]).unwrap();
+    editor
+        .apply(change(LookChange {
+            glow: Some(80),
+            ..LookChange::default()
+        }))
+        .unwrap();
+    assert_eq!((look(&editor).lut, look(&editor).glow), (Some(teal), 80));
+
+    let reset = LookChange::from(&Look::default());
+    editor.apply(change(reset)).unwrap();
+    assert!(look(&editor).is_neutral());
+}
+
 fn any_clip() -> impl Strategy<Value = Clip> {
     ("[a-d]", 0_u64..200, 0_u64..60).prop_map(|(name, frames, dissolve)| Clip {
         shot: ShotId(name),
@@ -338,6 +380,16 @@ fn any_edit() -> impl Strategy<Value = Edit> {
         ("[a-d]", -2_000_000_000_i64..2_000_000_000).prop_map(|(name, nanos)| Edit::ShiftShot {
             id: ShotId(name),
             nanos,
+        }),
+        ("[a-d]", any::<i16>(), 0_u8..120).prop_map(|(name, exposure, glow)| {
+            Edit::ChangeLook {
+                id: ShotId(name),
+                change: LookChange {
+                    exposure: Some(exposure % 400),
+                    glow: Some(glow),
+                    ..LookChange::default()
+                },
+            }
         }),
         (at.clone(), any_clip()).prop_map(|(at, clip)| Edit::InsertClip {
             timeline: classic(),

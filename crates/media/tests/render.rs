@@ -8,8 +8,8 @@
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use rushes_domain::{
-    Clip, FORMAT, FrameRate, Media, MediaId, Music, Project, ProjectData, Shot, ShotId, Timeline,
-    TimelineId,
+    Clip, FORMAT, FrameRate, Grade, Look, LutId, Media, MediaId, Music, Project, ProjectData, Shot,
+    ShotId, Timeline, TimelineId,
 };
 use rushes_media::{
     PictureReader, Preview, PreviewRequest, RenderError, RenderRequest, SoundReader, delete_unused,
@@ -96,6 +96,7 @@ fn project(clips: Vec<Clip>) -> ProjectData {
         media: MediaId("source".into()),
         start,
         end,
+        look: Look::default(),
     };
     ProjectData {
         format: FORMAT,
@@ -108,6 +109,7 @@ fn project(clips: Vec<Clip>) -> ProjectData {
                 lut: None,
             },
         )]),
+        luts: BTreeMap::new(),
         music: None,
         shots: BTreeMap::from([
             (ShotId("slow".into()), shot(5, 15)),
@@ -292,7 +294,7 @@ fn a_still_shows_the_requested_frame() {
     let data = project(vec![]);
     let media = &data.media[&MediaId("source".into())];
 
-    let picture = |frame| still(folder.path(), media, frame, (32, 18));
+    let picture = |frame| still(folder.path(), media, &Grade::default(), frame, (32, 18));
 
     let source = brightness(folder.path(), "source.mp4");
     for frame in [0_u32, 7, 30, 49] {
@@ -452,13 +454,13 @@ fn a_jpeg_still_shows_the_requested_frame() {
     let data = project(vec![]);
     let media = data.media.values().next().unwrap();
 
-    let picture = still_jpeg(folder.path(), media, 22, (64, 36)).unwrap();
+    let picture = still_jpeg(folder.path(), media, &Grade::default(), 22, (64, 36)).unwrap();
     fs::write(folder.path().join("still.jpg"), picture).unwrap();
 
     let shown = brightness(folder.path(), "still.jpg")[0];
     let expected = brightness(folder.path(), "source.mp4")[22];
     assert!((shown - expected).abs() < 1.5, "{shown} {expected}");
-    assert!(still_jpeg(folder.path(), media, 100_000, (64, 36)).is_err());
+    assert!(still_jpeg(folder.path(), media, &Grade::default(), 100_000, (64, 36)).is_err());
 }
 
 #[test]
@@ -477,4 +479,125 @@ fn only_old_unfinished_previews_are_deleted() {
 
     assert!(!cache.join("part-1-0.mp4").exists());
     assert!(cache.join("part-2-0.mp4").exists());
+}
+
+/// Writes a colour table that swaps red and blue.
+fn create_swap(folder: &Path) {
+    let rows = (0..8).map(|corner| {
+        let bit = |place: u32| (corner >> place) & 1;
+        format!("{} {} {}\n", bit(2), bit(1), bit(0))
+    });
+    let text = format!("LUT_3D_SIZE 2\n{}", rows.collect::<String>());
+    fs::write(folder.join("it's a, swap.cube"), text).unwrap();
+}
+
+#[test]
+fn stills_playback_and_the_final_video_have_the_same_look() {
+    let folder = tempfile::tempdir().unwrap();
+    ffmpeg(
+        folder.path(),
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=0xC08040:s=64x36:r=60000/1001",
+            "-vf",
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+            "-frames:v",
+            "50",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+            "source.mp4",
+        ],
+    );
+    create_swap(folder.path());
+    let mut data = project(vec![clip("slow", 10, 0)]);
+    let swap = LutId("swap".into());
+    data.luts.insert(swap.clone(), "it's a, swap.cube".into());
+    let shot = data.shots.get_mut(&ShotId("slow".into())).unwrap();
+    shot.look = Look {
+        lut: Some(swap),
+        exposure: 30,
+        contrast: 40,
+        split_tone: 40,
+        glow: 40,
+        ..Look::default()
+    };
+    let shot = shot.clone();
+    let grade = data.grade(&shot).unwrap();
+    let media = &data.media[&shot.media];
+
+    let plain = still(folder.path(), media, &Grade::default(), 7, (64, 36)).unwrap();
+    let still = still(folder.path(), media, &grade, 7, (64, 36)).unwrap();
+    let preview = preview_of(folder.path(), &data, &[0]);
+    let played = PictureReader::new(&preview, 2)
+        .unwrap()
+        .next_picture()
+        .unwrap()
+        .unwrap();
+    render_to(folder.path(), data.clone(), "out.mp4").unwrap();
+    let rendered = ffmpeg(
+        folder.path(),
+        &[
+            "-i",
+            "out.mp4",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=in_color_matrix=bt709:in_range=tv",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+    );
+
+    let middle = |pixels: &[u8]| [0, 1, 2].map(|part| i32::from(pixels[(18 * 64 + 32) * 3 + part]));
+    assert!(
+        middle(&plain)[0] > middle(&plain)[2],
+        "the source is orange"
+    );
+    assert!(
+        middle(&still)[2] > middle(&still)[0],
+        "the table makes it blue"
+    );
+    for other in [middle(&played), middle(&rendered)] {
+        for (a, b) in middle(&still).iter().zip(other) {
+            assert!((a - b).abs() <= 4, "{:?} {other:?}", middle(&still));
+        }
+    }
+}
+
+#[test]
+fn changing_the_look_makes_a_new_preview() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    let mut data = project(vec![clip("slow", 10, 0), clip("fast", 20, 0)]);
+    let before = preview_of(folder.path(), &data, &[]);
+
+    data.shots
+        .get_mut(&ShotId("fast".into()))
+        .unwrap()
+        .look
+        .glow = 50;
+    let after = preview_of(folder.path(), &data, &[]);
+
+    assert_eq!(before.clips[0].path, after.clips[0].path);
+    assert_ne!(before.clips[1].path, after.clips[1].path);
+}
+
+#[test]
+fn a_broken_lut_is_named_in_the_error() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    fs::write(folder.path().join("bad.cube"), "not a table").unwrap();
+    let mut data = project(vec![clip("slow", 10, 0)]);
+    data.media.get_mut(&MediaId("source".into())).unwrap().lut = Some("bad.cube".into());
+
+    let error = render_to(folder.path(), data, "out.mp4").unwrap_err();
+
+    assert!(error.to_string().contains("bad.cube"), "{error}");
 }
