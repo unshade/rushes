@@ -7,19 +7,20 @@
 
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{Sender, channel},
     },
 };
 
-use eframe::egui::accesskit::Role;
+use eframe::egui::{DroppedFile, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use rushes_domain::{
-    Clip, FORMAT, FrameRate, Media, MediaId, Project, ProjectData, Shot, ShotId, Timeline,
-    TimelineId,
+    Clip, FORMAT, FrameRate, Look, LutId, Media, MediaId, Project, ProjectData, Shot, ShotId,
+    Timeline, TimelineId,
 };
-use rushes_engine::{Edit, Incoming, Reply, Request};
+use rushes_engine::{Edit, Incoming, LutLibrary, Reply, Request};
 use rushes_gui::{EditorView, Player, PlayerPicture, PlayerStatus, Services};
 
 fn project() -> Project {
@@ -49,6 +50,7 @@ fn project() -> Project {
                 lut: None,
             },
         )]),
+        luts: BTreeMap::new(),
         music: None,
         shots: names
             .iter()
@@ -57,6 +59,7 @@ fn project() -> Project {
                     media: MediaId("a".into()),
                     start: 90,
                     end: 190,
+                    look: Look::default(),
                 };
                 (ShotId((*name).into()), shot)
             })
@@ -116,6 +119,41 @@ impl Player for TenPictures {
     }
 }
 
+#[derive(Debug)]
+struct BadLut;
+
+impl DroppedFile for BadLut {
+    fn path(&self) -> &Path {
+        Path::new("bad.cube")
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// A library holding `teal`, where any file but `bad.cube` can be installed.
+struct Luts(Mutex<Vec<String>>);
+
+impl LutLibrary for Luts {
+    fn list(&self) -> Result<Vec<String>, String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn install(&self, file: &Path) -> Result<String, String> {
+        if file == Path::new("bad.cube") {
+            return Err("not a LUT".to_owned());
+        }
+        let name = file.file_stem().unwrap().to_str().unwrap().to_owned();
+        self.0.lock().unwrap().push(name.clone());
+        Ok(name)
+    }
+
+    fn copy_to_project(&self, name: &str, _: &Path) -> Result<PathBuf, String> {
+        Ok(format!("luts/{name}.cube").into())
+    }
+}
+
 type Window = Harness<'static, Option<EditorView>>;
 type Saved = Arc<Mutex<Vec<Project>>>;
 
@@ -132,7 +170,7 @@ fn connected_window() -> (Window, Saved, Sender<Incoming>) {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&saved);
     let mut harness = Harness::builder()
-        .with_size([1200.0, 800.0])
+        .with_size([1200.0, 1000.0])
         .build_ui_state(
             move |ui, view: &mut Option<EditorView>| {
                 let log = Arc::clone(&log);
@@ -143,6 +181,9 @@ fn connected_window() -> (Window, Saved, Sender<Incoming>) {
                         "Holiday",
                         project(),
                         Services {
+                            luts: Box::new(Luts(Mutex::new(vec!["teal".to_owned()]))),
+                            choose_lut: Box::new(|| Some("/downloads/sunset.cube".into())),
+                            folder: "/videos".into(),
                             listen: Box::new(|_| incoming.ok_or("already open".to_owned())),
                             player: Box::new(TenPictures::default()),
                             load: Box::new(|_| Err("no pictures in tests".to_owned())),
@@ -393,4 +434,74 @@ fn another_program_can_show_and_play_a_passage() {
 
     ask(&mut window, &requests, show(50, true)).unwrap();
     assert!(window.query_by_label("Pause").is_some());
+}
+
+fn look(harness: &Window, shot: &str) -> Look {
+    data(harness).shots[&ShotId(shot.into())].look.clone()
+}
+
+fn open_lut_menu(window: &mut Window) {
+    window.get_by_role(Role::ComboBox).click();
+    window.run_steps(3);
+}
+
+#[test]
+fn choosing_a_lut_adds_it_to_the_project_and_is_undone_at_once() {
+    let (mut window, _) = window();
+    click(&mut window, "ridge");
+
+    open_lut_menu(&mut window);
+    click(&mut window, "teal");
+
+    let teal = LutId("teal".into());
+    assert_eq!(look(&window, "ridge").lut, Some(teal.clone()));
+    assert_eq!(data(&window).luts[&teal], Path::new("luts/teal.cube"));
+
+    click(&mut window, "Undo");
+    assert!(data(&window).luts.is_empty() && look(&window, "ridge").is_neutral());
+}
+
+#[test]
+fn installing_a_lut_from_the_menu_uses_it_at_once() {
+    let (mut window, _) = window();
+    click(&mut window, "ridge");
+
+    open_lut_menu(&mut window);
+    click(&mut window, "Install a LUT...");
+
+    assert_eq!(look(&window, "ridge").lut, Some(LutId("sunset".into())));
+}
+
+#[test]
+fn a_bad_file_dropped_on_the_window_is_refused_and_explained() {
+    let (mut window, _) = window();
+    window.input_mut().dropped_files.push(Arc::new(BadLut));
+    window.run_steps(3);
+
+    assert!(window.query_by_label("not a LUT").is_some());
+}
+
+#[test]
+fn dragging_a_slider_is_one_edit_and_the_look_can_be_copied_and_reset() {
+    let (mut window, _) = window();
+    click(&mut window, "ridge");
+    let slider = window.get_by_role_and_label(Role::Slider, "Fantasy").rect();
+    let (from, to) = (slider.left_center() + vec2(8.0, 0.0), slider.center());
+
+    window.drag_at(from);
+    window.run_steps(2);
+    for share in [0.3, 0.6, 1.0] {
+        window.hover_at(from.lerp(to, share));
+        window.run_steps(1);
+    }
+    assert_eq!(look(&window, "ridge").fantasy, 0, "not yet released");
+    window.drop_at(to);
+    window.run_steps(3);
+    assert!(look(&window, "ridge").fantasy > 20);
+
+    click(&mut window, "Copy to all clips");
+    assert_eq!(look(&window, "peak"), look(&window, "ridge"));
+    click(&mut window, "Undo");
+    click(&mut window, "Reset");
+    assert!(look(&window, "peak").is_neutral() && look(&window, "ridge").is_neutral());
 }

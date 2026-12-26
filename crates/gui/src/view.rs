@@ -3,13 +3,20 @@
 //! Drawing (in `panels`) only reads this state and lists the user's [`Action`]s. They are carried
 //! out afterwards.
 
-use std::{collections::BTreeSet, sync::mpsc::Receiver};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+};
 
 use eframe::egui::{
     Context, Key, KeyboardShortcut, Modifiers, TextureHandle, TextureOptions, Ui, ViewportCommand,
 };
-use rushes_domain::{Clip, FrameRate, Project, Shot, Timeline, TimelineId};
-use rushes_engine::{Edit, Editor, Incoming, Reply, Request, Snapshot};
+use rushes_domain::{Clip, FrameRate, LutId, Project, Shot, ShotId, Timeline, TimelineId};
+use rushes_engine::{
+    Edit, Editor, Incoming, LookChange, LutChoice, LutLibrary, Reply, Request, Snapshot,
+    provide_lut,
+};
 
 use crate::{
     light::{Backdrop, Light},
@@ -27,6 +34,9 @@ pub type Wake = Box<dyn Fn() + Send + Sync>;
 /// Starts receiving requests from other programs, or explains why it cannot.
 pub type Listen = dyn FnOnce(Wake) -> Result<Receiver<Incoming>, String>;
 
+/// Lets the user choose a file.
+pub type ChooseLut = dyn FnMut() -> Option<PathBuf>;
+
 /// What the window cannot do by itself.
 pub struct Services {
     /// Reads a picture of a source video.
@@ -37,6 +47,12 @@ pub struct Services {
     pub player: Box<dyn Player>,
     /// Receives requests from other programs.
     pub listen: Box<Listen>,
+    /// Colour tables installed on this computer.
+    pub luts: Box<dyn LutLibrary>,
+    /// Asks the user for a colour table. `None` if they gave up.
+    pub choose_lut: Box<ChooseLut>,
+    /// Folder of the project file.
+    pub folder: PathBuf,
 }
 
 const PREVIEW_SIDE: u32 = 960;
@@ -52,6 +68,12 @@ pub(crate) enum Action {
     TogglePlay,
     Edit(Edit),
     EditAll(Vec<Edit>),
+    /// Uses a colour table for a shot. It may still have to be added to the project.
+    UseLut(ShotId, String),
+    /// Asks for a colour table, then installs it and uses it for a shot.
+    ChooseLut(ShotId),
+    /// Installs a colour table, and uses it for the selected shot if there is one.
+    InstallLut(PathBuf),
     /// Moves a clip and keeps it selected.
     MoveTo(usize, usize),
     Undo,
@@ -88,6 +110,11 @@ pub struct EditorView {
     /// What another program has just done.
     pub(crate) note: Option<String>,
     requests: Option<Receiver<Incoming>>,
+    luts: Box<dyn LutLibrary>,
+    /// Names of the installed colour tables.
+    pub(crate) installed: Vec<String>,
+    choose_lut: Box<ChooseLut>,
+    folder: PathBuf,
     pub(crate) confirm_close: bool,
 }
 
@@ -122,8 +149,13 @@ impl EditorView {
             message,
             note: None,
             requests,
+            luts: services.luts,
+            installed: Vec::new(),
+            choose_lut: services.choose_lut,
+            folder: services.folder,
             confirm_close: false,
         };
+        view.list_luts();
         view.prepare();
         view
     }
@@ -162,6 +194,8 @@ impl EditorView {
             .as_ref()
             .and_then(|requests| requests.try_recv().ok())
         {
+            // The other program may have installed a colour table.
+            self.list_luts();
             let reply = self.answer(incoming.request, context);
             // The other program may have left without waiting.
             let _ = incoming.reply.send(reply);
@@ -382,6 +416,16 @@ impl EditorView {
             Action::TogglePlay => self.toggle_play(),
             Action::Edit(edit) => self.edit(vec![edit]),
             Action::EditAll(edits) => self.edit(edits),
+            Action::UseLut(shot, name) => self.use_lut(shot, &name),
+            Action::ChooseLut(shot) => {
+                if let Some(file) = (self.choose_lut)() {
+                    self.install_lut(&file, Some(shot));
+                }
+            }
+            Action::InstallLut(file) => {
+                let shot = self.selected_shot();
+                self.install_lut(&file, shot);
+            }
             Action::MoveTo(from, to) => {
                 self.edit(vec![Edit::MoveClip {
                     timeline: self.timeline.clone(),
@@ -443,6 +487,48 @@ impl EditorView {
         self.wants_play = true;
     }
 
+    fn list_luts(&mut self) {
+        match self.luts.list() {
+            Ok(names) => self.installed = names,
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    fn selected_shot(&self) -> Option<ShotId> {
+        let clip = self.current()?.clips.get(self.selected?)?;
+        Some(clip.shot.clone())
+    }
+
+    fn install_lut(&mut self, file: &Path, shot: Option<ShotId>) {
+        match self.luts.install(file) {
+            Ok(name) => {
+                self.list_luts();
+                match shot {
+                    Some(shot) => self.use_lut(shot, &name),
+                    None => self.note = Some(format!("{name} installed")),
+                }
+            }
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    fn use_lut(&mut self, shot: ShotId, name: &str) {
+        let data = self.editor.project().data();
+        match provide_lut(&*self.luts, data, &self.folder, name) {
+            Ok(add) => {
+                let choose = Edit::ChangeLook {
+                    id: shot,
+                    change: LookChange {
+                        lut: Some(LutChoice::Use(LutId(name.to_owned()))),
+                        ..LookChange::default()
+                    },
+                };
+                self.edit(add.into_iter().chain([choose]).collect());
+            }
+            Err(error) => self.message = Some(error),
+        }
+    }
+
     fn edit(&mut self, edits: Vec<Edit>) {
         if let Err(error) = self.editor.apply_all(edits) {
             self.message = Some(error.to_string());
@@ -471,6 +557,11 @@ impl EditorView {
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut actions = Vec::new();
         context.input_mut(|input| {
+            // Files dropped on the window.
+            let dropped = std::mem::take(&mut input.raw.dropped_files);
+            let files = dropped.into_iter().map(|file| file.path().to_owned());
+            actions.extend(files.map(Action::InstallLut));
+
             let mut pressed =
                 |modifiers, key| input.consume_shortcut(&KeyboardShortcut::new(modifiers, key));
             // Redo first: Undo would also accept the version with Shift.
@@ -551,7 +642,8 @@ impl EditorView {
         let shot = data.shots.get(&clip.shot)?;
         let media = data.media.get(&shot.media)?;
         let frame = shot.source_frame(offset, clip.frames)?;
-        let key = (shot.media.clone(), frame, timeline.size_within(side));
+        let pixels = timeline.size_within(side);
+        let key = (shot.media.clone(), frame, pixels, data.grade(shot)?);
         Some((key, media.clone()))
     }
 }

@@ -6,13 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rushes_domain::{Clip, FrameRate, Media, Project, Shot, Timeline, TimelineId};
+use rushes_domain::{Clip, FrameRate, Grade, Media, Project, Shot, Timeline, TimelineId};
 use thiserror::Error;
 
 use crate::{
     MediaError,
     ffmpeg::{file_argument, run},
-    probe,
+    grade, probe,
 };
 
 /// What to render and where.
@@ -45,6 +45,14 @@ pub enum RenderError {
     /// The file differs from what the project says.
     #[error("{} is not the video described in the project", .0.display())]
     MediaChanged(PathBuf),
+    /// A colour table cannot be used.
+    #[error("cannot use the LUT {}: {reason}", .path.display())]
+    InvalidLut {
+        /// Faulty file.
+        path: PathBuf,
+        /// What is wrong.
+        reason: String,
+    },
     /// FFmpeg produced another length than asked.
     #[error("{what} has {actual} frames instead of {expected}")]
     WrongLength {
@@ -147,6 +155,7 @@ pub(crate) struct ClipSource<'a> {
     pub(crate) clip: &'a Clip,
     pub(crate) shot: &'a Shot,
     pub(crate) media: &'a Media,
+    pub(crate) grade: Grade,
 }
 
 pub(crate) fn clip_sources<'a>(
@@ -160,7 +169,13 @@ pub(crate) fn clip_sources<'a>(
         .map(|clip| {
             let shot = data.shots.get(&clip.shot)?;
             let media = data.media.get(&shot.media)?;
-            Some(ClipSource { clip, shot, media })
+            let grade = data.grade(shot)?;
+            Some(ClipSource {
+                clip,
+                shot,
+                media,
+                grade,
+            })
         })
         .collect::<Option<_>>()
         // A checked project has no missing shot or media.
@@ -229,30 +244,28 @@ pub(crate) fn render_clip(
     name: &str,
     encoding: &[&str],
 ) -> Result<(), RenderError> {
-    let ClipSource { clip, shot, media } = source;
+    let ClipSource {
+        clip,
+        shot,
+        media,
+        grade,
+    } = source;
     let seek = seek_position(media.rate, shot.start).ok_or(RenderError::TooLarge)?;
     let length = shot
         .end
         .checked_sub(shot.start)
         .ok_or(RenderError::TooLarge)?;
-    let lut_name = format!("{name}.cube");
-    if let Some(lut) = &media.lut {
-        // A simple name in the working folder avoids escaping the path inside the filter. It is
-        // unique, because several clips may be rendered at once.
-        fs::copy(base.join(lut), work.join(&lut_name))?;
-    }
+    // FFmpeg runs in the folder of the colour tables, whose simple names need no escaping.
+    let tables = tempfile::tempdir()?;
+    let size = (format.width, format.height);
+    let colours = grade::filters(grade, base, tables.path(), size)?;
     // Without a limit, FFmpeg decodes the source to its end. The filter does the exact cut.
     let limit = length
         .checked_add(2)
         .and_then(|frames| media.rate.start_of(frames))
         .ok_or(RenderError::TooLarge)?;
-    let filter = clip_filter(
-        length,
-        clip.frames,
-        format,
-        media.lut.as_ref().map(|_| &*lut_name),
-    )
-    .ok_or(RenderError::TooLarge)?;
+    let filter = clip_filter(length, clip.frames, format, colours.as_deref())
+        .ok_or(RenderError::TooLarge)?;
 
     let mut arguments = strings(&[
         "-y",
@@ -269,8 +282,8 @@ pub(crate) fn render_clip(
     arguments.push(file_argument(&base.join(&media.path)));
     arguments.extend(strings(&["-map", "0:v:0", "-vf", &filter, "-an"]));
     arguments.extend(strings(encoding));
-    arguments.push(name.into());
-    run("ffmpeg", work, arguments)?;
+    arguments.push(file_argument(&work.join(name)));
+    run("ffmpeg", tables.path(), arguments)?;
     expect_frames(
         &format!("shot `{}`", clip.shot.0),
         &work.join(name),
@@ -282,7 +295,7 @@ pub(crate) fn render_clip(
 ///
 /// Output frame `k` shows source frame `floor(k * length / frames)`. The source is stamped so that
 /// one output frame lasts one second: every value is then a whole number and nothing drifts.
-fn clip_filter(length: u64, frames: u64, format: Format, lut: Option<&str>) -> Option<String> {
+fn clip_filter(length: u64, frames: u64, format: Format, colours: Option<&str>) -> Option<String> {
     let Format {
         width,
         height,
@@ -291,11 +304,7 @@ fn clip_filter(length: u64, frames: u64, format: Format, lut: Option<&str>) -> O
     let time_base = time_base(rate);
     // The last source frame may have to be held; more missing frames than that are an error.
     let hold = frames.div_ceil(length).checked_add(1)?;
-    let colours = if let Some(lut) = lut {
-        format!("format=gbrp10le,lut3d={lut}:interp=tetrahedral,")
-    } else {
-        String::new()
-    };
+    let colours = colours.map_or_else(String::new, |colours| format!("{colours},"));
     Some(format!(
         "trim=end_frame={length},settb=1/{length},setpts=N*{frames},fps=1:round=up,\
          tpad=stop={hold}:stop_mode=clone,trim=end_frame={frames},\

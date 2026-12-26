@@ -19,6 +19,7 @@ Read `docs/adr/` first; this file is the short version. A structural decision ne
 - Receive a checked `Project`, never raw `ProjectData`. Change projects only through `Edit` (ADR 0005). `mcp` asks the window, which holds the only copy (ADR 0009).
 - Time is counted in frames or integer nanoseconds, never floating-point seconds.
 - Never write to, move or delete source footage.
+- Colours are computed only in `media::grade`, for stills, playback and renders alike (ADR 0010).
 - Never wait in the window's thread: files, FFmpeg and sound devices go to another thread.
 
 ## Tests (ADR 0002)

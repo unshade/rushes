@@ -23,7 +23,7 @@ use crate::{
 /// Longest side of a preview: 480p in 16:9.
 const MAX_SIDE: u32 = 854;
 /// To be increased when the same input must give another file.
-const VERSION: &str = "2";
+const VERSION: &str = "3";
 /// Start of the names of unfinished files.
 const PART: &str = "part-";
 /// An unfinished file this old was left by a program that was stopped.
@@ -200,15 +200,22 @@ fn clip_names(
     let look = format!("{VERSION} {:?}", format(timeline, Some(MAX_SIDE))?);
     clip_sources(project, timeline)?
         .into_iter()
-        .map(|ClipSource { clip, shot, media }| {
-            let lut = match &media.lut {
-                Some(lut) => identity(&base.join(lut))?,
-                None => String::new(),
-            };
+        .map(|source| {
+            let ClipSource {
+                clip,
+                shot,
+                media,
+                grade,
+            } = source;
+            let tables = [&grade.camera, &grade.lut];
+            let tables = tables.into_iter().flatten();
+            let tables = tables
+                .map(|table| identity(&base.join(table)))
+                .collect::<Result<Vec<_>, _>>()?;
             let name = hash(&[
                 look.clone(),
                 identity(&base.join(&media.path))?,
-                lut,
+                format!("{tables:?} {:?}", grade.look),
                 format!("{} {} {}", shot.start, shot.end, clip.frames),
             ])?;
             Ok(format!("{name}.mp4"))

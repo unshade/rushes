@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use rushes_domain::{Clip, FrameRate, Project, Shot, Timeline};
+use rushes_domain::{Clip, FrameRate, Look, Project, Shot, Timeline};
 use rushes_engine::Snapshot;
 use serde::Serialize;
 
@@ -48,6 +48,9 @@ struct ShotInfo<'a> {
     media: &'a str,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
+    /// Left out when it changes nothing.
+    #[serde(skip_serializing_if = "Look::is_neutral")]
+    look: &'a Look,
 }
 
 #[derive(Serialize)]
@@ -92,6 +95,7 @@ impl<'a> Description<'a> {
                         media: &shot.media.0,
                         start_ms: rate.and_then(|rate| to_ms(rate, shot.start)),
                         end_ms: rate.and_then(|rate| to_ms(rate, shot.end)),
+                        look: &shot.look,
                     };
                     (id.0.as_str(), info)
                 })
@@ -134,7 +138,9 @@ fn describe<'a>(project: &'a Project, timeline: &'a Timeline) -> TimelineInfo<'a
 }
 
 fn speed(project: &Project, rate: FrameRate, clip: &Clip) -> Option<u64> {
-    let Shot { media, start, end } = project.data().shots.get(&clip.shot)?;
+    let Shot {
+        media, start, end, ..
+    } = project.data().shots.get(&clip.shot)?;
     let media = project.data().media.get(media)?;
     let source = media.rate.start_of(end.checked_sub(*start)?)?;
     source

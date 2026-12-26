@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::FrameRate;
+use crate::{FrameRate, Grade, Look, LutId};
 
 /// Version of the project file written by this program.
 pub const FORMAT: u32 = 1;
@@ -53,6 +53,9 @@ pub struct Shot {
     pub start: u64,
     /// Source frame after the last one.
     pub end: u64,
+    /// Colours.
+    #[serde(default, skip_serializing_if = "Look::is_neutral")]
+    pub look: Look,
 }
 
 impl Shot {
@@ -166,12 +169,31 @@ pub struct ProjectData {
     pub format: u32,
     /// Source videos.
     pub media: BTreeMap<MediaId, Media>,
+    /// Colour tables available to the shots, relative to the project file unless absolute.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub luts: BTreeMap<LutId, PathBuf>,
     /// Music, if any.
     pub music: Option<Music>,
     /// Passages chosen in the source videos.
     pub shots: BTreeMap<ShotId, Shot>,
     /// Output videos.
     pub timelines: BTreeMap<TimelineId, Timeline>,
+}
+
+impl ProjectData {
+    /// Colours of a shot, or `None` if it refers to something missing.
+    #[must_use]
+    pub fn grade(&self, shot: &Shot) -> Option<Grade> {
+        let lut = match &shot.look.lut {
+            Some(id) => Some(self.luts.get(id)?.clone()),
+            None => None,
+        };
+        Some(Grade {
+            camera: self.media.get(&shot.media)?.lut.clone(),
+            lut,
+            look: shot.look.clone(),
+        })
+    }
 }
 
 /// A project whose content has been checked.
@@ -204,6 +226,22 @@ pub enum ProjectError {
         end: u64,
         /// Length of the source video.
         frames: u64,
+    },
+    /// A shot uses a colour table that is not in the project.
+    #[error("shot `{}` uses unknown LUT `{}`", .shot.0, .lut.0)]
+    UnknownLut {
+        /// Faulty shot.
+        shot: ShotId,
+        /// Missing table.
+        lut: LutId,
+    },
+    /// A colour setting is outside its limits.
+    #[error("`{setting}` of shot `{}` is outside its limits", .shot.0)]
+    InvalidLook {
+        /// Faulty shot.
+        shot: ShotId,
+        /// Name of the setting.
+        setting: &'static str,
     },
     /// Video encoders need even, non-zero dimensions.
     #[error("timeline `{}` has an invalid size {width}x{height}", .timeline.0)]
@@ -263,6 +301,7 @@ impl TryFrom<ProjectData> for Project {
         }
         for (id, shot) in &data.shots {
             check_shot(id, shot, &data.media)?;
+            check_look(id, &shot.look, &data.luts)?;
         }
         for (id, timeline) in &data.timelines {
             check_timeline(id, timeline, &data.shots)?;
@@ -291,6 +330,26 @@ fn check_shot(
         });
     }
     Ok(())
+}
+
+fn check_look(
+    id: &ShotId,
+    look: &Look,
+    luts: &BTreeMap<LutId, PathBuf>,
+) -> Result<(), ProjectError> {
+    if let Some(setting) = look.invalid_setting() {
+        return Err(ProjectError::InvalidLook {
+            shot: id.clone(),
+            setting,
+        });
+    }
+    match &look.lut {
+        Some(lut) if !luts.contains_key(lut) => Err(ProjectError::UnknownLut {
+            shot: id.clone(),
+            lut: lut.clone(),
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn check_timeline(
@@ -365,6 +424,7 @@ mod tests {
                     lut: None,
                 },
             )]),
+            luts: BTreeMap::new(),
             music: None,
             shots: BTreeMap::from([(
                 ShotId("lake".into()),
@@ -372,6 +432,7 @@ mod tests {
                     media: MediaId("a".into()),
                     start: 100,
                     end: 400,
+                    look: Look::default(),
                 },
             )]),
             timelines: BTreeMap::from([(
@@ -424,6 +485,7 @@ mod tests {
             media: MediaId("a".into()),
             start: 100,
             end: 150,
+            look: Look::default(),
         };
 
         for (offset, frames, expected) in [
@@ -472,6 +534,37 @@ mod tests {
 
             assert!(matches!(error(data), ProjectError::InvalidRange { .. }));
         }
+    }
+
+    #[test]
+    fn rejects_a_look_with_an_unknown_lut_or_an_excessive_setting() {
+        let with_look = |look| {
+            let mut data = data(vec![]);
+            data.shots.get_mut(&ShotId("lake".into())).unwrap().look = look;
+            error(data)
+        };
+
+        let unknown = with_look(Look {
+            lut: Some(LutId("teal".into())),
+            ..Look::default()
+        });
+        let excessive = with_look(Look {
+            exposure: 301,
+            ..Look::default()
+        });
+
+        assert!(matches!(unknown, ProjectError::UnknownLut { .. }));
+        assert!(excessive.to_string().contains("exposure"));
+    }
+
+    #[test]
+    fn a_neutral_look_is_not_written_and_a_partial_one_is_completed() {
+        let project = Project::try_from(data(vec![])).unwrap();
+        let text = serde_json::to_string(&project).unwrap();
+        assert!(!text.contains("look") && !text.contains("luts"));
+
+        let look: Look = serde_json::from_str(r#"{"fantasy":80}"#).unwrap();
+        assert_eq!((look.fantasy, look.saturation), (80, 100));
     }
 
     #[test]

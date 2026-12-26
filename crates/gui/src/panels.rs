@@ -96,6 +96,7 @@ impl EditorView {
         };
         let playing = timeline.clip_at(self.playhead).map(|(index, _)| index);
         ScrollArea::vertical()
+            .id_salt("clips")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -248,14 +249,21 @@ impl EditorView {
             ui.weak("Choose a clip to change it.");
             return;
         };
+        ScrollArea::vertical()
+            .id_salt("settings")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.clip_settings(ui, &selected, actions));
+    }
+
+    fn clip_settings(&self, ui: &mut Ui, selected: &Selected<'_>, actions: &mut Vec<Action>) {
         let Selected {
             index,
             timeline,
             clip,
             shot,
             media,
-        } = selected;
-        let (cover, _) = ui.allocate_exact_size(vec2(ui.available_width(), 126.0), Sense::hover());
+        } = *selected;
+        let (cover, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
         self.thumbnail(ui, timeline, index, cover, CornerRadius::same(12));
         ui.add_space(4.0);
         ui.label(title(&clip.shot.0, 18.0));
@@ -294,6 +302,9 @@ impl EditorView {
             .map(|(id, _)| id.0.as_str())
             .collect();
         ui.weak(format!("Changes: {}", users.join(", ")));
+
+        ui.add_space(12.0);
+        self.look(ui, timeline, &clip.shot, shot, actions);
 
         ui.add_space(12.0);
         ui.label(title("Order", 13.0));

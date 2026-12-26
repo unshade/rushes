@@ -2,7 +2,7 @@
 
 An AI-assisted video editor: give it rushes and a music track, let an AI agent propose an edit over MCP, review it in a GUI, comment, and render.
 
-**Status: early development.** It can render simple cuts, dissolves and music from a project file. An editor window plays the timeline with sound and edits clips. No effects or grading yet. Targets macOS, Windows and Linux.
+**Status: early development.** It can render simple cuts, dissolves and music from a project file. An editor window plays the timeline with sound and edits clips. No titles or effects yet. Targets macOS, Windows and Linux.
 
 ## Development
 
@@ -17,6 +17,9 @@ Needs [FFmpeg](https://ffmpeg.org) with x264, [rustup](https://rustup.rs) and ei
 ```
 
 On Windows, run the script from Git Bash. Design decisions are in [`docs/adr`](docs/adr), contributor rules in [`AGENTS.md`](AGENTS.md).
+
+## Colours
+Select a clip to change its look: exposure, shadows, temperature, saturation, the dreamy Fantasy style, or a LUT. Install a LUT from the menu, or drop a `.cube` file on the window; it is then available in every project.
 
 ## Edit with an AI
 Open a project with `rushes open project.json`, then add this MCP server to your AI agent: command `rushes`, argument `mcp`. The agent sees what you are looking at, and its edits appear in the window, where you can undo them. Only you can save.

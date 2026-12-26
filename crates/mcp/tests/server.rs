@@ -15,8 +15,8 @@ use rmcp::{
     model::{CallToolRequestParams, ContentBlock},
     service::RunningService,
 };
-use rushes_domain::{Media, TimelineId};
-use rushes_engine::{Editor, Request, Snapshot};
+use rushes_domain::{Grade, Media, TimelineId};
+use rushes_engine::{Editor, LutLibrary, Request, Snapshot};
 use rushes_mcp::{Tools, Window};
 use serde_json::{Value, json};
 
@@ -57,10 +57,35 @@ impl Window for FakeWindow {
         &self,
         _: &Path,
         media: &Media,
+        grade: &Grade,
         frame: u64,
         size: (u32, u32),
     ) -> Result<Vec<u8>, String> {
-        Ok(format!("{} {frame} {size:?}", media.path.display()).into_bytes())
+        Ok(format!("{} {frame} {size:?} {grade:?}", media.path.display()).into_bytes())
+    }
+
+    fn luts(&self) -> &dyn LutLibrary {
+        &OneLut
+    }
+}
+
+struct OneLut;
+
+impl LutLibrary for OneLut {
+    fn list(&self) -> Result<Vec<String>, String> {
+        Ok(vec!["teal".to_owned()])
+    }
+
+    fn install(&self, file: &Path) -> Result<String, String> {
+        Err(format!("{} is not a LUT", file.display()))
+    }
+
+    fn copy_to_project(&self, name: &str, folder: &Path) -> Result<PathBuf, String> {
+        assert_eq!(folder, Path::new("/videos"));
+        match name {
+            "teal" => Ok("luts/teal.cube".into()),
+            _ => Err(format!("unknown LUT `{name}`")),
+        }
     }
 }
 
@@ -230,5 +255,41 @@ fn the_agent_is_told_what_is_wrong() {
             let error = call(&agent, tool, arguments).await.unwrap_err();
             assert!(error.contains(expected), "{error}");
         }
+    });
+}
+
+#[test]
+fn an_agent_can_give_a_shot_a_look() {
+    with_agent(async |agent| {
+        let before = state(&agent, "read_project", json!({})).await;
+        let set = |state: &Value, mut settings: Value| {
+            settings["action"] = "set_look".into();
+            settings["shot"] = "golden".into();
+            json!({ "revision": state["revision"], "note": "Look", "edits": [settings] })
+        };
+        assert_eq!(before["shots"]["golden"].get("look"), None);
+
+        let settings = json!({ "lut": "teal", "lut_strength": 60 });
+        let teal = state(&agent, "edit_project", set(&before, settings)).await;
+        let both = state(&agent, "edit_project", set(&teal, json!({ "fantasy": 90 }))).await;
+        let look = &both["shots"]["golden"]["look"];
+        assert_eq!(
+            (&look["lut"], &look["fantasy"]),
+            (&json!("teal"), &json!(90))
+        );
+
+        let shift = json!({
+            "action": "set_shot", "shot": "golden", "media": "0007", "start_ms": 0, "end_ms": 5000,
+        });
+        let edit = json!({ "revision": both["revision"], "note": "Other", "edits": [shift] });
+        let moved = state(&agent, "edit_project", edit).await;
+        assert_eq!(&moved["shots"]["golden"]["look"], look, "the look stays");
+
+        let none = state(&agent, "edit_project", set(&moved, json!({ "lut": "" }))).await;
+        assert_eq!(none["shots"]["golden"]["look"].get("lut"), None);
+        let unknown = call(&agent, "edit_project", set(&none, json!({ "lut": "nope" }))).await;
+        assert!(unknown.unwrap_err().contains("nope"));
+        let installed = call(&agent, "install_lut", json!({ "file": "/a.txt" })).await;
+        assert!(installed.unwrap_err().contains("not a LUT"));
     });
 }

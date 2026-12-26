@@ -3,6 +3,7 @@
 //! Reading pictures, playing and saving are given by the caller, so this crate does no I/O.
 
 mod light;
+mod look;
 mod panels;
 mod player;
 mod stills;
@@ -15,7 +16,7 @@ use rushes_domain::Project;
 
 pub use player::{Player, PlayerPicture, PlayerStatus};
 pub use stills::{LoadStill, StillRequest};
-pub use view::{EditorView, Listen, SaveProject, Services, Wake};
+pub use view::{ChooseLut, EditorView, Listen, SaveProject, Services, Wake};
 
 /// Opens the window and returns once it is closed.
 ///

@@ -1,6 +1,10 @@
 //! The changes that can be made to a project.
 
-use rushes_domain::{Clip, Project, ProjectData, ProjectError, Shot, ShotId, Timeline, TimelineId};
+use std::path::PathBuf;
+
+use rushes_domain::{
+    Clip, Look, LutId, Project, ProjectData, ProjectError, Shot, ShotId, Timeline, TimelineId,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -20,6 +24,20 @@ pub enum Edit {
         id: ShotId,
         /// Distance in nanoseconds; negative is earlier. It stops at the start of the source.
         nanos: i64,
+    },
+    /// Changes some colour settings of a shot, in every timeline.
+    ChangeLook {
+        /// Name of the shot.
+        id: ShotId,
+        /// What to change.
+        change: LookChange,
+    },
+    /// Makes a colour table available to the shots.
+    AddLut {
+        /// Name of the table.
+        id: LutId,
+        /// Location, relative to the project file unless absolute.
+        path: PathBuf,
     },
     /// Inserts a clip before position `at`; the number of clips appends it.
     InsertClip {
@@ -57,6 +75,72 @@ pub enum Edit {
     },
 }
 
+/// Settings of a [`Look`] to change. `None` keeps the current value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookChange {
+    /// See [`Look::exposure`].
+    pub exposure: Option<i16>,
+    /// See [`Look::shadows`].
+    pub shadows: Option<u8>,
+    /// See [`Look::temperature`].
+    pub temperature: Option<i8>,
+    /// See [`Look::saturation`].
+    pub saturation: Option<u8>,
+    /// See [`Look::lut`].
+    pub lut: Option<LutChoice>,
+    /// See [`Look::lut_strength`].
+    pub lut_strength: Option<u8>,
+    /// See [`Look::lut_on_log`].
+    pub lut_on_log: Option<bool>,
+    /// See [`Look::fantasy`].
+    pub fantasy: Option<u8>,
+}
+
+/// Which colour table a look uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LutChoice {
+    /// No table.
+    Nothing,
+    /// This table of the project.
+    Use(LutId),
+}
+
+impl From<&Look> for LookChange {
+    /// The change that gives exactly `look`, whatever the current one.
+    fn from(look: &Look) -> Self {
+        let lut = look.lut.clone().map_or(LutChoice::Nothing, LutChoice::Use);
+        Self {
+            exposure: Some(look.exposure),
+            shadows: Some(look.shadows),
+            temperature: Some(look.temperature),
+            saturation: Some(look.saturation),
+            lut: Some(lut),
+            lut_strength: Some(look.lut_strength),
+            lut_on_log: Some(look.lut_on_log),
+            fantasy: Some(look.fantasy),
+        }
+    }
+}
+
+impl LookChange {
+    fn apply_to(self, look: &Look) -> Look {
+        Look {
+            exposure: self.exposure.unwrap_or(look.exposure),
+            shadows: self.shadows.unwrap_or(look.shadows),
+            temperature: self.temperature.unwrap_or(look.temperature),
+            saturation: self.saturation.unwrap_or(look.saturation),
+            lut: match self.lut {
+                Some(LutChoice::Use(id)) => Some(id),
+                Some(LutChoice::Nothing) => None,
+                None => look.lut.clone(),
+            },
+            lut_strength: self.lut_strength.unwrap_or(look.lut_strength),
+            lut_on_log: self.lut_on_log.unwrap_or(look.lut_on_log),
+            fantasy: self.fantasy.unwrap_or(look.fantasy),
+        }
+    }
+}
+
 /// Why an [`Edit`] was refused. The project is then unchanged.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum EditError {
@@ -88,6 +172,15 @@ impl Edit {
                 data.shots.insert(id, shot);
             }
             Self::ShiftShot { id, nanos } => shift(&mut data, &id, nanos)?,
+            Self::ChangeLook { id, change } => {
+                let Some(shot) = data.shots.get_mut(&id) else {
+                    return Err(EditError::UnknownShot(id));
+                };
+                shot.look = change.apply_to(&shot.look);
+            }
+            Self::AddLut { id, path } => {
+                data.luts.insert(id, path);
+            }
             Self::InsertClip { timeline, at, clip } => {
                 let clips = &mut timeline_mut(&mut data, &timeline)?.clips;
                 if at > clips.len() {

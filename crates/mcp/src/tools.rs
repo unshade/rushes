@@ -1,6 +1,10 @@
 //! The tools offered to the agent.
 
-use std::{fmt::Write, path::Path, sync::Arc};
+use std::{
+    fmt::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use rmcp::{
@@ -9,8 +13,10 @@ use rmcp::{
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
 };
-use rushes_domain::{Clip, Media, MediaId, Project, Shot, ShotId, Timeline, TimelineId};
-use rushes_engine::{Edit, Request, Snapshot};
+use rushes_domain::{
+    Clip, Grade, LutId, Media, MediaId, Project, Shot, ShotId, Timeline, TimelineId,
+};
+use rushes_engine::{Edit, LookChange, LutChoice, Request, Snapshot, provide_lut};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -28,6 +34,8 @@ as you make it.
 A clip plays its whole shot, stretched to the length of the clip (`speed_percent`).
 - Cuts are usually placed on the beats of the music. Keep the lengths of the clips unless the user \
 wants another rhythm: to change what is seen, shift or replace the shot.
+- Colours belong to the shot: change them with set_look. The source videos already have the LUT of \
+their camera. `fantasy` is a dreamy style the user likes. Other styles are LUTs: see list_luts.
 - Look at the pictures before choosing a passage, and after an edit.
 - You cannot save: the user decides, with the Save button.";
 
@@ -86,6 +94,27 @@ enum EditInput {
         start_ms: u64,
         end_ms: u64,
     },
+    /// Changes the colours of a shot in every timeline. Settings left out keep their value.
+    SetLook {
+        shot: String,
+        /// Hundredths of a stop, from -300 to 300. 0 is neutral.
+        exposure: Option<i16>,
+        /// Brightens the dark areas only. From 0 (neutral) to 100.
+        shadows: Option<u8>,
+        /// From -100 (cold) to 100 (warm). 0 is neutral.
+        temperature: Option<i8>,
+        /// From 0 (grey) to 200. 100 is neutral.
+        saturation: Option<u8>,
+        /// Dreamy style: soft glow, blue shadows, warm highlights. From 0 (none) to 100.
+        fantasy: Option<u8>,
+        /// Name of a LUT from `list_luts`, or "" for none.
+        lut: Option<String>,
+        /// From 0 to 100.
+        lut_strength: Option<u8>,
+        /// Whether the LUT was made for log footage. It then replaces the LUT of the camera.
+        /// Most LUTs sold for "D-Log", "S-Log" or "LOG" are.
+        lut_on_log: Option<bool>,
+    },
     /// Inserts a clip before position `at`. The number of clips appends it.
     InsertClip {
         timeline: String,
@@ -114,6 +143,12 @@ enum EditInput {
         from: usize,
         to: usize,
     },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct InstallLut {
+    /// Full path of a `.cube` file on the user's computer.
+    file: PathBuf,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -168,13 +203,14 @@ impl Tools {
             let size = timeline.size_within(PICTURE_SIDE);
             let mut content = Vec::new();
             for frame in frames(range, timeline.rate, timeline.frames())? {
-                let (index, shot, media, source) =
+                let (index, shot, media, grade, source) =
                     on_screen(project, timeline, frame).ok_or("nothing to see there")?;
                 let mut label = caption(timeline.rate, frame);
                 write!(label, ", clip {index}, shot {}", shot.0)
                     .map_err(|error| error.to_string())?;
                 content.push(ContentBlock::text(label));
-                content.push(picture(window, &file, media, source, size)?);
+                let place = (&*file, media, &grade, source);
+                content.push(picture(window, place, size)?);
             }
             Ok(CallToolResult::success(content))
         })
@@ -189,11 +225,16 @@ impl Tools {
         self.blocking(move |window| {
             let (file, snapshot) = window.ask(Request::Read)?;
             let media = media(&snapshot.project, &input.media)?;
+            let grade = Grade {
+                camera: media.lut.clone(),
+                ..Grade::default()
+            };
             let range = (input.from_ms, input.to_ms, input.count);
             let mut content = Vec::new();
             for frame in frames(range, media.rate, media.frames)? {
                 content.push(ContentBlock::text(caption(media.rate, frame)));
-                content.push(picture(window, &file, media, frame, (PICTURE_SIDE, 360))?);
+                let place = (&*file, media, &grade, frame);
+                content.push(picture(window, place, (PICTURE_SIDE, 360))?);
             }
             Ok(CallToolResult::success(content))
         })
@@ -209,15 +250,48 @@ impl Tools {
             if input.edits.is_empty() {
                 return Err("there is no edit to make".to_owned());
             }
-            let (_, snapshot) = window.ask(Request::Read)?;
-            let edits = input.edits.into_iter();
+            let (file, snapshot) = window.ask(Request::Read)?;
+            let project = &snapshot.project;
+            let mut edits = Vec::new();
+            for edit in input.edits {
+                if let EditInput::SetLook { lut: Some(lut), .. } = &edit
+                    && !lut.is_empty()
+                {
+                    let folder = file.parent().unwrap_or(&file);
+                    edits.extend(provide_lut(window.luts(), project.data(), folder, lut)?);
+                }
+                edits.push(edit.into_edit(project)?);
+            }
             Ok(Request::Edit {
                 revision: input.revision,
-                edits: edits
-                    .map(|edit| edit.into_edit(&snapshot.project))
-                    .collect::<Result<_, _>>()?,
+                edits,
                 note: input.note,
             })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Lists the LUTs (colour styles) installed on the user's computer, ready for set_look in any project.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_luts(&self) -> ToolResult {
+        self.blocking(|window| {
+            let names = window.luts().list()?;
+            let text = serde_json::to_string(&names).map_err(|error| error.to_string())?;
+            Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Installs a LUT from a .cube file. The file is copied. Returns its name for set_look.",
+        annotations(destructive_hint = false)
+    )]
+    async fn install_lut(&self, Parameters(input): Parameters<InstallLut>) -> ToolResult {
+        self.blocking(move |window| {
+            let name = window.luts().install(&input.file)?;
+            Ok(CallToolResult::success(vec![ContentBlock::text(name)]))
         })
         .await
     }
@@ -313,15 +387,48 @@ impl EditInput {
                 end_ms,
             } => {
                 let rate = media(project, &name)?.rate;
+                let id = ShotId(shot);
+                let current = project.data().shots.get(&id);
+                let look = current.map_or_default(|shot| shot.look.clone());
                 Edit::SetShot {
-                    id: ShotId(shot),
+                    id,
                     shot: Shot {
                         media: MediaId(name),
                         start: to_frame(rate, start_ms)?,
                         end: to_frame(rate, end_ms)?,
+                        look,
                     },
                 }
             }
+            Self::SetLook {
+                shot,
+                exposure,
+                shadows,
+                temperature,
+                saturation,
+                fantasy,
+                lut,
+                lut_strength,
+                lut_on_log,
+            } => Edit::ChangeLook {
+                id: ShotId(shot),
+                change: LookChange {
+                    exposure,
+                    shadows,
+                    temperature,
+                    saturation,
+                    lut: lut.map(|name| {
+                        if name.is_empty() {
+                            LutChoice::Nothing
+                        } else {
+                            LutChoice::Use(LutId(name))
+                        }
+                    }),
+                    lut_strength,
+                    lut_on_log,
+                    fantasy,
+                },
+            },
             Self::InsertClip {
                 timeline,
                 at,
@@ -371,19 +478,20 @@ fn media<'a>(project: &'a Project, name: &str) -> Result<&'a Media, String> {
         .ok_or_else(|| format!("unknown media `{name}`"))
 }
 
-/// Position of the clip on screen at `frame`, its shot, its source and the source frame.
+/// Position of the clip on screen at `frame`, its shot, its source, its colours and the source
+/// frame.
 fn on_screen<'a>(
     project: &'a Project,
     timeline: &'a Timeline,
     frame: u64,
-) -> Option<(usize, &'a ShotId, &'a Media, u64)> {
+) -> Option<(usize, &'a ShotId, &'a Media, Grade, u64)> {
     let data = project.data();
     let (index, offset) = timeline.clip_at(frame)?;
     let clip = timeline.clips.get(index)?;
     let shot = data.shots.get(&clip.shot)?;
     let media = data.media.get(&shot.media)?;
     let source = shot.source_frame(offset, clip.frames)?;
-    Some((index, &clip.shot, media, source))
+    Some((index, &clip.shot, media, data.grade(shot)?, source))
 }
 
 /// Middles of `count` equal parts of a passage, so that neither edge is favoured.
@@ -417,12 +525,10 @@ fn caption(rate: rushes_domain::FrameRate, frame: u64) -> String {
 
 fn picture(
     window: &dyn Window,
-    file: &Path,
-    media: &Media,
-    frame: u64,
+    (file, media, grade, frame): (&Path, &Media, &Grade, u64),
     size: (u32, u32),
 ) -> Result<ContentBlock, String> {
-    let jpeg = window.picture(file, media, frame, size)?;
+    let jpeg = window.picture(file, media, grade, frame, size)?;
     Ok(ContentBlock::image(
         BASE64_STANDARD.encode(jpeg),
         "image/jpeg",
