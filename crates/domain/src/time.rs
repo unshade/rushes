@@ -3,16 +3,34 @@
 //! Camera rates such as 59.94 fps are really 60000/1001. Storing them as floating-point numbers
 //! makes cuts drift, so rates are fractions and every conversion uses integers.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 const MAX_FPS: u32 = 1000;
 
-/// A frame rate stored as an exact fraction, in frames per second.
-#[derive(Debug, Clone, Copy)]
+/// A frame rate stored as an exact, reduced fraction, in frames per second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawFrameRate")]
 pub struct FrameRate {
     numerator: u32,
     denominator: u32,
+}
+
+/// What a file contains before [`FrameRate::new`] has checked it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFrameRate {
+    numerator: u32,
+    denominator: u32,
+}
+
+impl TryFrom<RawFrameRate> for FrameRate {
+    type Error = FrameRateError;
+
+    fn try_from(raw: RawFrameRate) -> Result<Self, Self::Error> {
+        Self::new(raw.numerator, raw.denominator)
+    }
 }
 
 /// Why a [`FrameRate`] was rejected.
@@ -48,32 +66,45 @@ impl FrameRate {
                 denominator,
             });
         }
-        if u64::from(numerator) > u64::from(denominator) * u64::from(MAX_FPS) {
+        if numerator > denominator.saturating_mul(MAX_FPS) {
             return Err(FrameRateError::TooHigh {
                 numerator,
                 denominator,
             });
         }
+        let divisor = greatest_common_divisor(numerator, denominator);
         Ok(Self {
-            numerator,
-            denominator,
+            numerator: numerator.checked_div(divisor).unwrap_or(numerator),
+            denominator: denominator.checked_div(divisor).unwrap_or(denominator),
         })
     }
 
     /// First whole nanosecond at which `frame` is on screen, or `None` if it does not fit in a `u64`.
     #[must_use]
     pub fn start_of(self, frame: u64) -> Option<u64> {
-        let nanos = (u128::from(frame) * u128::from(self.denominator) * NANOS_PER_SECOND)
-            .div_ceil(u128::from(self.numerator));
+        let nanos = u128::from(frame)
+            .checked_mul(u128::from(self.denominator))?
+            .checked_mul(NANOS_PER_SECOND)?
+            .checked_next_multiple_of(u128::from(self.numerator))?
+            .checked_div(u128::from(self.numerator))?;
         u64::try_from(nanos).ok()
     }
 
     /// Index of the frame on screen at `nanos`, or `None` if it does not fit in a `u64`.
     #[must_use]
     pub fn frame_at(self, nanos: u64) -> Option<u64> {
-        let frame = u128::from(nanos) * u128::from(self.numerator)
-            / (u128::from(self.denominator) * NANOS_PER_SECOND);
+        let ticks_per_frame = u128::from(self.denominator).checked_mul(NANOS_PER_SECOND)?;
+        let frame = u128::from(nanos)
+            .checked_mul(u128::from(self.numerator))?
+            .checked_div(ticks_per_frame)?;
         u64::try_from(frame).ok()
+    }
+}
+
+fn greatest_common_divisor(a: u32, b: u32) -> u32 {
+    match a.checked_rem(b) {
+        None => a,
+        Some(rest) => greatest_common_divisor(b, rest),
     }
 }
 
@@ -118,6 +149,19 @@ mod tests {
     }
 
     #[test]
+    fn equal_rates_are_equal_however_they_are_written() {
+        assert_eq!(FrameRate::new(120, 2), FrameRate::new(60, 1));
+    }
+
+    #[test]
+    fn a_file_cannot_contain_an_invalid_rate() {
+        let result: Result<FrameRate, _> =
+            serde_json::from_str(r#"{"numerator":60,"denominator":0}"#);
+
+        assert!(result.unwrap_err().to_string().contains("zero"));
+    }
+
+    #[test]
     fn start_of_reports_overflow() {
         let rate = FrameRate::new(1, 1).unwrap();
 
@@ -131,12 +175,12 @@ mod tests {
             denominator in 1_u32..=1001,
             fps in 1_u32..=1000,
         ) {
-            let rate = FrameRate::new(fps * denominator, denominator).unwrap();
+            let rate = FrameRate::new(fps.saturating_mul(denominator), denominator).unwrap();
             let start = rate.start_of(frame).unwrap();
 
             prop_assert_eq!(rate.frame_at(start), Some(frame));
             if let Some(before) = start.checked_sub(1) {
-                prop_assert_eq!(rate.frame_at(before), Some(frame - 1));
+                prop_assert_eq!(rate.frame_at(before), frame.checked_sub(1));
             }
         }
     }

@@ -15,7 +15,8 @@ Read `docs/adr/` first; this file is the short version. A structural decision ne
 - Declare external dependencies in the root `Cargo.toml`, then use `name.workspace = true`.
 
 ## Code
-- No `unwrap`, `expect` or `panic!` outside tests: return a typed error.
+- Outside tests, no `unwrap`, `expect`, `panic!`, `list[i]`, bare arithmetic or `as`: use `?`, `get`, `checked_*` or `saturating_*`, and `TryFrom`. Never `unsafe`. Silencing a lint needs a `reason`.
+- Receive a checked `Project`, never raw `ProjectData`. Change projects only through `Edit` (ADR 0005).
 - Time is counted in frames or integer nanoseconds, never floating-point seconds.
 - Never write to, move or delete source footage.
 

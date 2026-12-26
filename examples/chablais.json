@@ -1,0 +1,95 @@
+{
+  "format": 1,
+  "media": {
+    "0007": {
+      "path": "rushes/0007.mp4",
+      "rate": { "numerator": 60000, "denominator": 1001 },
+      "frames": 25184
+    },
+    "0008": {
+      "path": "rushes/0008.mp4",
+      "rate": { "numerator": 60000, "denominator": 1001 },
+      "frames": 56273
+    },
+    "0010": {
+      "path": "rushes/0010.mp4",
+      "rate": { "numerator": 60000, "denominator": 1001 },
+      "frames": 34784
+    },
+    "0011": {
+      "path": "rushes/0011.mp4",
+      "rate": { "numerator": 60000, "denominator": 1001 },
+      "frames": 63866
+    },
+    "0012": {
+      "path": "rushes/0012.mp4",
+      "rate": { "numerator": 60000, "denominator": 1001 },
+      "frames": 60041
+    }
+  },
+  "music": {
+    "path": "music/track.mp3",
+    "start_nanos": 63650000000
+  },
+  "shots": {
+    "clouds": { "media": "0007", "start": 4376, "end": 4592 },
+    "clouds-long": { "media": "0007", "start": 4376, "end": 4624 },
+    "man": { "media": "0011", "start": 37996, "end": 38272 },
+    "title": { "media": "0007", "start": 2667, "end": 2879 },
+    "pre": { "media": "0008", "start": 29023, "end": 29293 },
+    "reveal": { "media": "0012", "start": 21333, "end": 21854 },
+    "golden": { "media": "0007", "start": 16082, "end": 16507 },
+    "pinn": { "media": "0012", "start": 44685, "end": 45255 },
+    "blanc": { "media": "0011", "start": 53604, "end": 54114 },
+    "lake": { "media": "0012", "start": 33896, "end": 34466 },
+    "ridge": { "media": "0010", "start": 25654, "end": 26673 },
+    "cliffs": { "media": "0008", "start": 45255, "end": 45734 },
+    "orbit": { "media": "0010", "start": 4370, "end": 4705 },
+    "layers": { "media": "0012", "start": 27423, "end": 27962 },
+    "end": { "media": "0011", "start": 33980, "end": 34334 }
+  },
+  "timelines": {
+    "classic": {
+      "width": 3840,
+      "height": 2160,
+      "rate": { "numerator": 60, "denominator": 1 },
+      "clips": [
+        { "shot": "clouds", "frames": 144 },
+        { "shot": "man", "frames": 165 },
+        { "shot": "title", "frames": 212 },
+        { "shot": "pre", "frames": 75 },
+        { "shot": "reveal", "frames": 301 },
+        { "shot": "golden", "frames": 301 },
+        { "shot": "pinn", "frames": 302 },
+        { "shot": "blanc", "frames": 319 },
+        { "shot": "lake", "frames": 337, "dissolve": 36 },
+        { "shot": "ridge", "frames": 319, "dissolve": 36 },
+        { "shot": "cliffs", "frames": 301 },
+        { "shot": "orbit", "frames": 320 },
+        { "shot": "layers", "frames": 337, "dissolve": 36 },
+        { "shot": "end", "frames": 311, "dissolve": 36 }
+      ]
+    },
+    "short": {
+      "width": 2160,
+      "height": 3840,
+      "rate": { "numerator": 60, "denominator": 1 },
+      "clips": [
+        { "shot": "man", "frames": 144 },
+        { "shot": "clouds-long", "frames": 165 },
+        { "shot": "title", "frames": 212 },
+        { "shot": "pre", "frames": 75 },
+        { "shot": "reveal", "frames": 301 },
+        { "shot": "golden", "frames": 301 },
+        { "shot": "pinn", "frames": 302 },
+        { "shot": "blanc", "frames": 319 },
+        { "shot": "lake", "frames": 337, "dissolve": 36 },
+        { "shot": "ridge", "frames": 319, "dissolve": 36 },
+        { "shot": "cliffs", "frames": 301 },
+        { "shot": "orbit", "frames": 320 },
+        { "shot": "layers", "frames": 337, "dissolve": 36 },
+        { "shot": "end", "frames": 311, "dissolve": 36 }
+      ]
+    }
+  }
+}
