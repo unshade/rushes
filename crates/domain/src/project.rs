@@ -38,6 +38,9 @@ pub struct Media {
     pub rate: FrameRate,
     /// Number of frames in the file.
     pub frames: u64,
+    /// Colour table (`.cube`) that converts the camera's log colours to normal ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lut: Option<PathBuf>,
 }
 
 /// A passage of a source video, shared by every timeline that uses it.
@@ -312,6 +315,7 @@ mod tests {
                     path: "a.mp4".into(),
                     rate,
                     frames: 1000,
+                    lut: None,
                 },
             )]),
             music: None,

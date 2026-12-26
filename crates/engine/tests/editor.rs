@@ -46,6 +46,7 @@ fn project() -> Project {
                 path: "a.mp4".into(),
                 rate,
                 frames: 1000,
+                lut: None,
             },
         )]),
         music: None,
