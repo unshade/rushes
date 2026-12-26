@@ -1,7 +1,8 @@
 //! The `rushes` binary: command line and the only place where concrete types are wired together.
 
+mod project_file;
+
 use std::{
-    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     time::Duration,
@@ -9,7 +10,8 @@ use std::{
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use rushes_domain::{Project, TimelineId};
+use project_file::ProjectFile;
+use rushes_domain::TimelineId;
 use rushes_media::RenderRequest;
 
 /// AI-assisted video editor.
@@ -24,6 +26,11 @@ struct Cli {
 enum Command {
     /// Check a project file and summarise its timelines. Nothing is modified.
     Check {
+        /// Project file (JSON).
+        project: PathBuf,
+    },
+    /// Open a project in the editor window.
+    Open {
         /// Project file (JSON).
         project: PathBuf,
     },
@@ -50,6 +57,7 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Check { project } => check(&project, &mut io::stdout().lock()),
+        Command::Open { project } => open(&project),
         Command::Probe { files } => probe(&files, &mut io::stdout().lock()),
         Command::Render {
             project,
@@ -84,12 +92,10 @@ fn render(
     output: &Path,
     max_side: Option<u32>,
 ) -> anyhow::Result<()> {
-    let project = read_project(path)?;
-    // `project.json` alone has an empty parent, so the path is completed first.
-    let path = std::path::absolute(path)?;
+    let (file, project) = ProjectFile::open(path)?;
     let request = RenderRequest {
         project: &project,
-        base: path.parent().unwrap_or(&path),
+        base: file.folder(),
         timeline: &TimelineId(timeline),
         output,
         max_side,
@@ -104,7 +110,7 @@ fn render(
 }
 
 fn check(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
-    let project = read_project(path)?;
+    let (_, project) = ProjectFile::open(path)?;
     for (id, timeline) in &project.data().timelines {
         let frames = timeline.frames();
         let nanos = timeline
@@ -124,8 +130,18 @@ fn check(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_project(path: &Path) -> anyhow::Result<Project> {
-    let text =
-        fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("invalid project {}", path.display()))
+fn open(path: &Path) -> anyhow::Result<()> {
+    let (mut file, project) = ProjectFile::open(path)?;
+    let title = path.display().to_string();
+    let folder = file.folder().to_owned();
+    rushes_gui::run(
+        &title,
+        project,
+        Box::new(move |request| {
+            rushes_media::still(&folder, &request.media, request.frame, request.size)
+                .map_err(|error| error.to_string())
+        }),
+        Box::new(move |project| file.save(project).map_err(|error| format!("{error:#}"))),
+    )
+    .context("cannot open the window")
 }

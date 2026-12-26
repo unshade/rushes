@@ -1,0 +1,63 @@
+//! Reads one picture of a source video.
+
+use std::{fs, path::Path};
+
+use rushes_domain::Media;
+
+use crate::{
+    RenderError,
+    ffmpeg::{file_argument, run},
+    render::{LUT, seconds, seek_position, strings},
+};
+
+/// Reads source frame `frame`, cropped to `width` x `height`, as rows of red, green, blue bytes.
+///
+/// # Errors
+/// Returns [`RenderError`] when FFmpeg fails or the frame does not exist.
+pub fn still(
+    base: &Path,
+    media: &Media,
+    frame: u64,
+    (width, height): (u32, u32),
+) -> Result<Vec<u8>, RenderError> {
+    let base = std::path::absolute(base)?;
+    let work = tempfile::tempdir()?;
+    let seek = seek_position(media.rate, frame).ok_or(RenderError::TooLarge)?;
+    let mut filter = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+    );
+    if let Some(lut) = &media.lut {
+        fs::copy(base.join(lut), work.path().join(LUT))?;
+        filter.push_str(",format=gbrp10le,lut3d=");
+        filter.push_str(LUT);
+    }
+    let mut arguments = strings(&["-v", "error", "-ss", &seconds(seek), "-i"]);
+    arguments.push(file_argument(&base.join(&media.path)));
+    arguments.extend(strings(&[
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-vf",
+        &filter,
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-",
+    ]));
+    let pixels = run("ffmpeg", work.path(), arguments)?;
+    let expected = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|count| count.checked_mul(3))
+        .ok_or(RenderError::TooLarge)?;
+    let actual = u64::try_from(pixels.len()).map_err(|_| RenderError::TooLarge)?;
+    if actual != expected {
+        return Err(RenderError::WrongLength {
+            what: format!("the picture of frame {frame}, in bytes,"),
+            expected,
+            actual,
+        });
+    }
+    Ok(pixels)
+}

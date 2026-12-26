@@ -1,0 +1,20 @@
+[package]
+name = "rushes-gui"
+description = "Editor window: shows a project and turns clicks into engine edits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+eframe.workspace = true
+rushes-domain.workspace = true
+rushes-engine.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+
+[lints]
+workspace = true
