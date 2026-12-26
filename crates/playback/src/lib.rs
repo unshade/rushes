@@ -8,24 +8,23 @@ mod sound;
 use std::path::PathBuf;
 
 use rushes_domain::{Project, TimelineId};
-use rushes_media::Preview;
 
 pub use playing::Picture;
 use playing::Playing;
 use preparation::Preparation;
 
-/// Whether the preview can be played.
+/// Progress of the preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// The preview is being made.
+    /// Clips are being made. Those ready can already be played.
     Preparing {
         /// Clips ready.
         done: usize,
-        /// Number of clips.
+        /// Number of clips, or 0 while it is unknown.
         total: usize,
     },
-    /// The preview can be played.
-    Ready(Preview),
+    /// The whole timeline can be played.
+    Ready,
     /// The preview cannot be made, for this reason.
     Failed(String),
 }
@@ -54,21 +53,33 @@ impl Player {
         self.preparation.start(project.clone(), timeline.clone());
     }
 
-    /// State of the preview asked for last.
-    pub fn status(&mut self) -> &Status {
+    /// Progress of the preview asked for last.
+    pub fn status(&mut self) -> Status {
         self.preparation.status()
     }
 
-    /// Plays from frame `from`. Does nothing until the preview is ready.
+    /// Tells which frame the user is looking at, so that its clip is made first.
+    pub fn look_at(&mut self, frame: u64) {
+        self.preparation.look_at(frame);
+    }
+
+    /// Whether playback can start from `frame`.
+    pub fn can_play(&mut self, frame: u64) -> bool {
+        self.preparation.playable_at(frame).is_some()
+    }
+
+    /// Plays from frame `from`, up to the end or the first clip that is not ready.
     ///
     /// # Errors
-    /// Returns an explanation when the preview cannot be read.
+    /// Returns an explanation when playback cannot start.
     pub fn play(&mut self, from: u64) -> Result<(), String> {
-        if let Status::Ready(preview) = self.preparation.status() {
-            // The previous sound must stop before the next one starts.
-            self.playing = None;
-            self.playing = Some(Playing::start(preview, from)?);
-        }
+        // The previous sound must stop before the next one starts.
+        self.playing = None;
+        let preview = self
+            .preparation
+            .playable_at(from)
+            .ok_or("this clip is not ready yet")?;
+        self.playing = Some(Playing::start(preview, from)?);
         Ok(())
     }
 

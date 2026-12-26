@@ -113,14 +113,14 @@ pub fn render(
             source,
             format,
             &clip_name(index),
-            &FINAL,
+            LOSSLESS,
         )?;
     }
     progress(total, total);
 
     let clips: Vec<_> = (0..total).map(clip_name).collect();
     let music = music(request.project, &base);
-    join(work.path(), timeline, format, &clips, music, JOINED, &FINAL)?;
+    join(work.path(), timeline, format, &clips, music)?;
     let joined = work.path().join(JOINED);
     if output.try_exists()? {
         return Err(RenderError::OutputExists(output));
@@ -129,40 +129,8 @@ pub fn render(
     Ok(())
 }
 
-/// FFmpeg settings that trade speed for quality.
-pub(crate) struct Encoding {
-    clip: &'static [&'static str],
-    video: &'static [&'static str],
-}
-
-const FINAL: Encoding = Encoding {
-    clip: &["-c:v", "ffv1"],
-    video: &["-c:v", "libx264", "-preset", "fast", "-crf", "18"],
-};
-
-/// Quick to write and to read. A key picture every half second makes seeking fast.
-pub(crate) const PREVIEW: Encoding = Encoding {
-    clip: &[
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "14",
-        "-pix_fmt",
-        "yuv420p",
-    ],
-    video: &[
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "20",
-        "-g",
-        "30",
-    ],
-};
+/// Lossless, so that joining the clips loses nothing.
+const LOSSLESS: &[&str] = &["-c:v", "ffv1"];
 
 /// Music file and the position it starts from.
 pub(crate) fn music(project: &Project, base: &Path) -> Option<(PathBuf, u64)> {
@@ -171,9 +139,8 @@ pub(crate) fn music(project: &Project, base: &Path) -> Option<(PathBuf, u64)> {
 }
 
 const JOINED: &str = "joined.mp4";
-pub(crate) const LUT: &str = "lut.cube";
 /// Loud tracks exceed full scale once decoded, which crackles. Silence fills a track that is short.
-const AUDIO: &str = "alimiter=limit=0.89:level=false,apad";
+pub(crate) const AUDIO: &str = "alimiter=limit=0.89:level=false,apad";
 
 /// A clip with the shot and the source video it shows.
 pub(crate) struct ClipSource<'a> {
@@ -260,7 +227,7 @@ pub(crate) fn render_clip(
     source: &ClipSource<'_>,
     format: Format,
     name: &str,
-    encoding: &Encoding,
+    encoding: &[&str],
 ) -> Result<(), RenderError> {
     let ClipSource { clip, shot, media } = source;
     let seek = seek_position(media.rate, shot.start).ok_or(RenderError::TooLarge)?;
@@ -268,17 +235,24 @@ pub(crate) fn render_clip(
         .end
         .checked_sub(shot.start)
         .ok_or(RenderError::TooLarge)?;
+    let lut_name = format!("{name}.cube");
     if let Some(lut) = &media.lut {
-        // A fixed name in the working folder avoids escaping the path inside the filter.
-        fs::copy(base.join(lut), work.join(LUT))?;
+        // A simple name in the working folder avoids escaping the path inside the filter. It is
+        // unique, because several clips may be rendered at once.
+        fs::copy(base.join(lut), work.join(&lut_name))?;
     }
     // Without a limit, FFmpeg decodes the source to its end. The filter does the exact cut.
     let limit = length
         .checked_add(2)
         .and_then(|frames| media.rate.start_of(frames))
         .ok_or(RenderError::TooLarge)?;
-    let filter = clip_filter(length, clip.frames, format, media.lut.is_some())
-        .ok_or(RenderError::TooLarge)?;
+    let filter = clip_filter(
+        length,
+        clip.frames,
+        format,
+        media.lut.as_ref().map(|_| &*lut_name),
+    )
+    .ok_or(RenderError::TooLarge)?;
 
     let mut arguments = strings(&[
         "-y",
@@ -294,7 +268,7 @@ pub(crate) fn render_clip(
     ]);
     arguments.push(file_argument(&base.join(&media.path)));
     arguments.extend(strings(&["-map", "0:v:0", "-vf", &filter, "-an"]));
-    arguments.extend(strings(encoding.clip));
+    arguments.extend(strings(encoding));
     arguments.push(name.into());
     run("ffmpeg", work, arguments)?;
     expect_frames(
@@ -308,7 +282,7 @@ pub(crate) fn render_clip(
 ///
 /// Output frame `k` shows source frame `floor(k * length / frames)`. The source is stamped so that
 /// one output frame lasts one second: every value is then a whole number and nothing drifts.
-fn clip_filter(length: u64, frames: u64, format: Format, lut: bool) -> Option<String> {
+fn clip_filter(length: u64, frames: u64, format: Format, lut: Option<&str>) -> Option<String> {
     let Format {
         width,
         height,
@@ -317,8 +291,8 @@ fn clip_filter(length: u64, frames: u64, format: Format, lut: bool) -> Option<St
     let time_base = time_base(rate);
     // The last source frame may have to be held; more missing frames than that are an error.
     let hold = frames.div_ceil(length).checked_add(1)?;
-    let colours = if lut {
-        format!("format=gbrp10le,lut3d={LUT}:interp=tetrahedral,")
+    let colours = if let Some(lut) = lut {
+        format!("format=gbrp10le,lut3d={lut}:interp=tetrahedral,")
     } else {
         String::new()
     };
@@ -337,14 +311,12 @@ fn time_base(rate: FrameRate) -> String {
     format!("{}/{}", rate.denominator(), rate.numerator())
 }
 
-pub(crate) fn join(
+fn join(
     work: &Path,
     timeline: &Timeline,
     format: Format,
     clips: &[String],
     music: Option<(PathBuf, u64)>,
-    output: &str,
-    encoding: &Encoding,
 ) -> Result<(), RenderError> {
     let length = timeline
         .rate
@@ -367,16 +339,21 @@ pub(crate) fn join(
             "-map", &track, "-af", AUDIO, "-c:a", "aac", "-b:a", "320k", "-ar", "48000",
         ]));
     }
-    arguments.extend(strings(encoding.video));
     arguments.extend(strings(&[
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "18",
         "-t",
         &seconds(length),
         "-movflags",
         "+faststart",
-        output,
+        JOINED,
     ]));
     run("ffmpeg", work, arguments)?;
-    expect_frames("the video", &work.join(output), timeline.frames())
+    expect_frames("the video", &work.join(JOINED), timeline.frames())
 }
 
 /// Chains the clips two by two, with a cut or a dissolve between them.

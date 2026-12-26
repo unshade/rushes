@@ -7,8 +7,10 @@ use rushes_domain::Media;
 use crate::{
     RenderError,
     ffmpeg::{file_argument, run},
-    render::{LUT, seconds, seek_position, strings},
+    render::{seconds, seek_position, strings},
 };
+
+const LUT: &str = "lut.cube";
 
 /// Reads source frame `frame`, cropped to `width` x `height`, as rows of red, green, blue bytes.
 ///

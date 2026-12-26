@@ -65,7 +65,7 @@ fn project() -> Project {
     .unwrap()
 }
 
-/// Plays ten pictures, one per redraw.
+/// Plays ten pictures, one per redraw, as if the clip after them was not ready.
 #[derive(Default)]
 struct TenPictures {
     next: Option<u64>,
@@ -79,6 +79,12 @@ impl Player for TenPictures {
 
     fn status(&mut self) -> PlayerStatus {
         PlayerStatus::Ready
+    }
+
+    fn look_at(&mut self, _: u64) {}
+
+    fn can_play(&mut self, _: u64) -> bool {
+        true
     }
 
     fn play(&mut self, from: u64) -> Result<(), String> {
@@ -235,18 +241,20 @@ fn saving_stores_the_project_and_a_failure_is_shown() {
 }
 
 #[test]
-fn playback_moves_the_playhead_and_the_button_returns_to_play_at_the_end() {
+fn playback_goes_on_through_interruptions_and_stops_at_the_end() {
     let (mut window, _) = window();
     let playhead =
         |window: &Harness<'_, Option<EditorView>>| window.state().as_ref().unwrap().playhead();
-    click(&mut window, "ridge");
-    assert_eq!(playhead(&window), 100);
+    click(&mut window, "peak");
+    assert_eq!(playhead(&window), 200);
 
     click(&mut window, "Play");
+    window.run_steps(30);
+    assert!(playhead(&window) > 215, "{}", playhead(&window));
     assert!(window.query_by_label("Pause").is_some());
-    window.run_steps(12);
 
-    assert_eq!(playhead(&window), 109);
+    window.run_steps(150);
+    assert_eq!(playhead(&window), 299);
     assert!(window.query_by_label("Play").is_some());
 }
 

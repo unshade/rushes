@@ -13,7 +13,7 @@ use rushes_engine::{Edit, Editor};
 
 use crate::{
     light::{Backdrop, Light},
-    player::{Player, PlayerStatus},
+    player::{Player, PlayerPicture, PlayerStatus},
     stills::{self, LoadStill, Stills, image},
     theme,
 };
@@ -65,8 +65,10 @@ pub struct EditorView {
     save: Box<SaveProject>,
     player: Box<dyn Player>,
     pub(crate) player_status: PlayerStatus,
-    /// The user wants playback: it starts as soon as the preview is ready and the mouse released.
+    /// The user wants playback: it runs whenever the clip is ready and the mouse released.
     pub(crate) wants_play: bool,
+    /// Whether the current run of playback has shown a picture.
+    has_shown: bool,
     /// Texture reused for every playback picture.
     screen: Option<TextureHandle>,
     /// Last picture shown, kept while the next one is loading.
@@ -94,6 +96,7 @@ impl EditorView {
             player: services.player,
             player_status: PlayerStatus::Preparing { done: 0, total: 0 },
             wants_play: false,
+            has_shown: false,
             screen: None,
             last: None,
             backdrop: Backdrop::new(),
@@ -145,48 +148,78 @@ impl EditorView {
     }
 
     fn advance_playback(&mut self, context: &Context) {
+        self.player.look_at(self.playhead);
         self.player_status = self.player.status();
         if self.player.is_playing() {
             if let Some(picture) = self.player.next_picture() {
+                self.has_shown = true;
                 self.playhead = picture.frame;
-                match image(picture.size, &picture.pixels) {
-                    Ok(image) => {
-                        if picture.frame.is_multiple_of(LIGHT_EVERY) {
-                            self.backdrop.follow(&Light::of(&image));
-                        }
-                        let screen = self.screen.get_or_insert_with(|| {
-                            context.load_texture("screen", image.clone(), TextureOptions::LINEAR)
-                        });
-                        screen.set(image, TextureOptions::LINEAR);
-                        self.last = Some(screen.clone());
-                    }
-                    Err(error) => self.message = Some(error),
-                }
+                self.show_playback(context, &picture);
             }
             if !self.player.is_playing() {
-                self.wants_play = false;
+                self.end_run();
             }
             context.request_repaint();
             return;
         }
-        match &self.player_status {
-            PlayerStatus::Preparing { .. } => {
-                context.request_repaint_after(std::time::Duration::from_millis(100));
+        if let PlayerStatus::Failed(error) = &self.player_status {
+            if self.wants_play {
+                self.message = Some(error.clone());
+                self.wants_play = false;
             }
-            PlayerStatus::Failed(_) => self.wants_play = false,
-            PlayerStatus::Ready => {
-                let is_dragging = context.input(|input| input.pointer.any_down());
-                if self.wants_play && is_dragging {
-                    context.request_repaint();
-                } else if self.wants_play {
-                    if let Err(error) = self.player.play(self.playhead) {
-                        self.message = Some(error);
-                        self.wants_play = false;
-                    }
-                    context.request_repaint();
-                }
-            }
+            return;
         }
+        let is_dragging = context.input(|input| input.pointer.any_down());
+        if self.wants_play && !is_dragging && self.player.can_play(self.playhead) {
+            self.has_shown = false;
+            if let Err(error) = self.player.play(self.playhead) {
+                self.message = Some(error);
+                self.wants_play = false;
+            }
+            context.request_repaint();
+        } else if self.wants_play || self.player_status != PlayerStatus::Ready {
+            // Something is on its way.
+            context.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn show_playback(&mut self, context: &Context, picture: &PlayerPicture) {
+        match image(picture.size, &picture.pixels) {
+            Ok(image) => {
+                if picture.frame.is_multiple_of(LIGHT_EVERY) {
+                    self.backdrop.follow(&Light::of(&image));
+                }
+                let screen = self.screen.get_or_insert_with(|| {
+                    context.load_texture("screen", image.clone(), TextureOptions::LINEAR)
+                });
+                screen.set(image, TextureOptions::LINEAR);
+                self.last = Some(screen.clone());
+            }
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    /// Playback has stopped by itself: at the end, or before a clip that is not ready.
+    fn end_run(&mut self) {
+        let next = self.playhead.saturating_add(1);
+        let has_more = self
+            .current()
+            .is_some_and(|timeline| next < timeline.frames());
+        if !self.has_shown {
+            // Trying again would fail again.
+            self.message = Some("this clip cannot be played".to_owned());
+            self.wants_play = false;
+        } else if has_more {
+            // Goes on as soon as the next clip is ready.
+            self.playhead = next;
+        } else {
+            self.wants_play = false;
+        }
+    }
+
+    /// Playback is wanted, but the clip is not ready.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.wants_play && !self.player.is_playing()
     }
 
     /// While paused, shows the full-quality picture as soon as it is there.
