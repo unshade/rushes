@@ -3,13 +3,13 @@
 //! Drawing (in `panels`) only reads this state and lists the user's [`Action`]s. They are carried
 //! out afterwards.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::mpsc::Receiver};
 
 use eframe::egui::{
     Context, Key, KeyboardShortcut, Modifiers, TextureHandle, TextureOptions, Ui, ViewportCommand,
 };
-use rushes_domain::{FrameRate, Project, Shot, Timeline, TimelineId};
-use rushes_engine::{Edit, Editor};
+use rushes_domain::{Clip, FrameRate, Project, Shot, Timeline, TimelineId};
+use rushes_engine::{Edit, Editor, Incoming, Reply, Request, Snapshot};
 
 use crate::{
     light::{Backdrop, Light},
@@ -21,6 +21,12 @@ use crate::{
 /// Saves a project, or explains why it cannot.
 pub type SaveProject = dyn FnMut(&Project) -> Result<(), String>;
 
+/// Wakes the window up, from any thread, so that it answers a new request.
+pub type Wake = Box<dyn Fn() + Send + Sync>;
+
+/// Starts receiving requests from other programs, or explains why it cannot.
+pub type Listen = dyn FnOnce(Wake) -> Result<Receiver<Incoming>, String>;
+
 /// What the window cannot do by itself.
 pub struct Services {
     /// Reads a picture of a source video.
@@ -29,6 +35,8 @@ pub struct Services {
     pub save: Box<SaveProject>,
     /// Plays timelines.
     pub player: Box<dyn Player>,
+    /// Receives requests from other programs.
+    pub listen: Box<Listen>,
 }
 
 const PREVIEW_SIDE: u32 = 960;
@@ -43,6 +51,7 @@ pub(crate) enum Action {
     Select(usize),
     TogglePlay,
     Edit(Edit),
+    EditAll(Vec<Edit>),
     /// Moves a clip and keeps it selected.
     MoveTo(usize, usize),
     Undo,
@@ -74,7 +83,11 @@ pub struct EditorView {
     /// Last picture shown, kept while the next one is loading.
     pub(crate) last: Option<TextureHandle>,
     pub(crate) backdrop: Backdrop,
+    /// Why the last action failed.
     pub(crate) message: Option<String>,
+    /// What another program has just done.
+    pub(crate) note: Option<String>,
+    requests: Option<Receiver<Incoming>>,
     pub(crate) confirm_close: bool,
 }
 
@@ -83,6 +96,12 @@ impl EditorView {
     #[must_use]
     pub fn new(context: &Context, title: &str, project: Project, services: Services) -> Self {
         theme::install(context);
+        let waker = context.clone();
+        let (requests, message) = match (services.listen)(Box::new(move || waker.request_repaint()))
+        {
+            Ok(requests) => (Some(requests), None),
+            Err(error) => (None, Some(error)),
+        };
         let first = project.data().timelines.keys().next().cloned();
         let mut view = Self {
             title: title.to_owned(),
@@ -100,7 +119,9 @@ impl EditorView {
             screen: None,
             last: None,
             backdrop: Backdrop::new(),
-            message: None,
+            message,
+            note: None,
+            requests,
             confirm_close: false,
         };
         view.prepare();
@@ -132,6 +153,109 @@ impl EditorView {
         for action in actions {
             self.perform(action, ui.ctx());
         }
+    }
+
+    /// Answers the requests of other programs. Works while the window is hidden.
+    pub fn answer_requests(&mut self, context: &Context) {
+        while let Some(incoming) = self
+            .requests
+            .as_ref()
+            .and_then(|requests| requests.try_recv().ok())
+        {
+            let reply = self.answer(incoming.request, context);
+            // The other program may have left without waiting.
+            let _ = incoming.reply.send(reply);
+        }
+    }
+
+    fn answer(&mut self, request: Request, context: &Context) -> Reply {
+        match request {
+            Request::Read => {}
+            Request::Edit {
+                revision,
+                edits,
+                note,
+            } => {
+                self.check_revision(revision)?;
+                let before = self.shown_clips();
+                self.perform_for_other(Action::EditAll(edits), context)?;
+                self.reveal_change(&before);
+                self.note = Some(note);
+            }
+            Request::Undo { revision } => {
+                self.check_revision(revision)?;
+                if !self.editor.can_undo() {
+                    return Err("there is nothing to undo".to_owned());
+                }
+                let before = self.shown_clips();
+                self.perform_for_other(Action::Undo, context)?;
+                self.reveal_change(&before);
+                self.note = Some("Last change undone".to_owned());
+            }
+            Request::Show {
+                timeline,
+                frame,
+                play,
+            } => {
+                if !self.project().data().timelines.contains_key(&timeline) {
+                    return Err(format!("unknown timeline `{}`", timeline.0));
+                }
+                if self.timeline != timeline {
+                    self.perform_for_other(Action::ShowTimeline(timeline), context)?;
+                }
+                self.perform_for_other(Action::Seek(frame), context)?;
+                if self.wants_play != play {
+                    self.perform_for_other(Action::TogglePlay, context)?;
+                }
+            }
+        }
+        Ok(Snapshot {
+            project: self.project().clone(),
+            revision: self.editor.revision(),
+            is_saved: !self.is_modified(),
+            timeline: self.timeline.clone(),
+            playhead: self.playhead,
+            selected: self.selected,
+        })
+    }
+
+    fn check_revision(&self, revision: u64) -> Result<(), String> {
+        if revision == self.editor.revision() {
+            return Ok(());
+        }
+        Err("the project has changed since you read it: read it again first".to_owned())
+    }
+
+    /// Carries out an action whose failure concerns the other program, not the user.
+    fn perform_for_other(&mut self, action: Action, context: &Context) -> Result<(), String> {
+        self.perform(action, context);
+        self.message.take().map_or(Ok(()), Err)
+    }
+
+    /// Clips of the timeline on screen, with their shots.
+    fn shown_clips(&self) -> Vec<(Clip, Option<Shot>)> {
+        let shots = &self.project().data().shots;
+        self.current().map_or_else(Vec::new, |timeline| {
+            let with_shot = |clip: &Clip| (clip.clone(), shots.get(&clip.shot).cloned());
+            timeline.clips.iter().map(with_shot).collect()
+        })
+    }
+
+    /// Selects the first clip that differs from `before`, and goes to it unless it is on screen.
+    fn reveal_change(&mut self, before: &[(Clip, Option<Shot>)]) {
+        let after = self.shown_clips();
+        let changed = (0..after.len()).find(|index| after.get(*index) != before.get(*index));
+        let Some((timeline, index)) = self.current().zip(changed) else {
+            return;
+        };
+        let on_screen = timeline.clip_at(self.playhead).map(|(index, _)| index);
+        let start = timeline.placed_clips().nth(index).map(|(start, _)| start);
+        if on_screen != Some(index)
+            && let Some(start) = start
+        {
+            self.playhead = start;
+        }
+        self.selected = Some(index);
     }
 
     pub(crate) fn current(&self) -> Option<&Timeline> {
@@ -239,6 +363,7 @@ impl EditorView {
 
     fn perform(&mut self, action: Action, context: &Context) {
         self.message = None;
+        self.note = None;
         let before = (self.project().clone(), self.timeline.clone());
         match action {
             Action::ShowTimeline(id) => {
@@ -255,13 +380,14 @@ impl EditorView {
             }
             Action::Select(index) => self.selected = Some(index),
             Action::TogglePlay => self.toggle_play(),
-            Action::Edit(edit) => self.edit(edit),
+            Action::Edit(edit) => self.edit(vec![edit]),
+            Action::EditAll(edits) => self.edit(edits),
             Action::MoveTo(from, to) => {
-                self.edit(Edit::MoveClip {
+                self.edit(vec![Edit::MoveClip {
                     timeline: self.timeline.clone(),
                     from,
                     to,
-                });
+                }]);
                 if self.message.is_none() {
                     self.selected = Some(to);
                 }
@@ -317,8 +443,8 @@ impl EditorView {
         self.wants_play = true;
     }
 
-    fn edit(&mut self, edit: Edit) {
-        if let Err(error) = self.editor.apply(edit) {
+    fn edit(&mut self, edits: Vec<Edit>) {
+        if let Err(error) = self.editor.apply_all(edits) {
             self.message = Some(error.to_string());
         }
     }
@@ -379,7 +505,7 @@ impl EditorView {
         let thumbnails: Vec<_> = (0..timeline.clips.len())
             .filter_map(|index| self.thumbnail_key(timeline, index))
             .collect();
-        let preview_size = size(timeline, PREVIEW_SIDE);
+        let preview_size = timeline.size_within(PREVIEW_SIDE);
 
         let keep: BTreeSet<_> = thumbnails
             .iter()
@@ -425,24 +551,8 @@ impl EditorView {
         let shot = data.shots.get(&clip.shot)?;
         let media = data.media.get(&shot.media)?;
         let frame = shot.source_frame(offset, clip.frames)?;
-        let key = (shot.media.clone(), frame, size(timeline, side));
+        let key = (shot.media.clone(), frame, timeline.size_within(side));
         Some((key, media.clone()))
-    }
-}
-
-/// The same shot, taken earlier or later in its source. It never starts before the first frame.
-pub(crate) fn shifted(shot: &Shot, step: u64, later: bool) -> Shot {
-    let move_frame = |frame: u64| {
-        if later {
-            frame.saturating_add(step)
-        } else {
-            frame.saturating_sub(step.min(shot.start))
-        }
-    };
-    Shot {
-        media: shot.media.clone(),
-        start: move_frame(shot.start),
-        end: move_frame(shot.end),
     }
 }
 
@@ -454,18 +564,4 @@ pub(crate) fn time(rate: FrameRate, frame: u64) -> String {
     let seconds = nanos / 1_000_000_000;
     let hundredths = nanos % 1_000_000_000 / 10_000_000;
     format!("{}:{:02}.{hundredths:02}", seconds / 60, seconds % 60)
-}
-
-/// Picture size with the shape of the timeline and `side` pixels on the longest side.
-pub(crate) fn size(timeline: &Timeline, side: u32) -> (u32, u32) {
-    let longest = u64::from(timeline.width.max(timeline.height));
-    let scale = |length: u32| {
-        u64::from(length)
-            .checked_mul(u64::from(side))
-            .and_then(|scaled| scaled.checked_div(longest))
-            .and_then(|scaled| u32::try_from(scaled).ok())
-            .unwrap_or(side)
-            .max(1)
-    };
-    (scale(timeline.width), scale(timeline.height))
 }

@@ -1,6 +1,9 @@
 //! An open project with its undo history.
 
-use std::mem;
+use std::{
+    hash::{BuildHasher, RandomState},
+    mem,
+};
 
 use rushes_domain::Project;
 
@@ -15,6 +18,7 @@ pub struct Editor {
     current: Project,
     undo: Vec<Project>,
     redo: Vec<Project>,
+    revision: u64,
 }
 
 impl Editor {
@@ -25,6 +29,9 @@ impl Editor {
             current: project,
             undo: Vec::new(),
             redo: Vec::new(),
+            // Random, so that a number from another session is not mistaken for a current one.
+            // Short, because some JSON readers lose digits above 53 bits.
+            revision: RandomState::new().hash_one(0) >> 32,
         }
     }
 
@@ -34,15 +41,37 @@ impl Editor {
         &self.current
     }
 
+    /// Number that changes each time the project does, including by undo and redo.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Makes a change and forgets the edits that could be redone.
     ///
     /// # Errors
     /// Returns [`EditError`] when the edit does not make sense. Nothing changes in that case.
     pub fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
-        let changed = edit.apply_to(&self.current)?;
+        self.apply_all(vec![edit])
+    }
+
+    /// Makes several changes, in order, that are undone together.
+    ///
+    /// # Errors
+    /// Returns [`EditError`] when one of them does not make sense. Nothing changes in that case.
+    pub fn apply_all(&mut self, edits: Vec<Edit>) -> Result<(), EditError> {
+        let mut changed = self.current.clone();
+        for edit in edits {
+            changed = edit.apply_to(&changed)?;
+        }
         self.undo.push(mem::replace(&mut self.current, changed));
         self.redo.clear();
+        self.count_change();
         Ok(())
+    }
+
+    fn count_change(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Whether there is an edit to undo.
@@ -63,6 +92,7 @@ impl Editor {
             return false;
         };
         self.redo.push(mem::replace(&mut self.current, previous));
+        self.count_change();
         true
     }
 
@@ -72,6 +102,7 @@ impl Editor {
             return false;
         };
         self.undo.push(mem::replace(&mut self.current, next));
+        self.count_change();
         true
     }
 }

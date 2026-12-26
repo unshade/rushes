@@ -8,7 +8,8 @@ use std::{
     fmt::Write,
     fs, io,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    process,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use rushes_domain::{FrameRate, Project, Timeline, TimelineId};
@@ -23,6 +24,10 @@ use crate::{
 const MAX_SIDE: u32 = 854;
 /// To be increased when the same input must give another file.
 const VERSION: &str = "2";
+/// Start of the names of unfinished files.
+const PART: &str = "part-";
+/// An unfinished file this old was left by a program that was stopped.
+const ABANDONED: Duration = Duration::from_hours(24);
 /// Quick to write and to read. A key picture every half second makes seeking fast.
 const QUICK: &[&str] = &[
     "-c:v",
@@ -143,7 +148,8 @@ pub fn prepare_clip(
     fs::create_dir_all(&cache)?;
     check_media(&base, std::slice::from_ref(source))?;
     // Renamed once complete, so that an interrupted file is never mistaken for a clip.
-    let part = format!("part-{worker}.mp4");
+    // Another window may be preparing the same project.
+    let part = format!("{PART}{}-{worker}.mp4", process::id());
     let format = format(timeline, Some(MAX_SIDE))?;
     render_clip(&cache, &base, source, format, &part, QUICK)?;
     fs::rename(cache.join(part), &clip.path)?;
@@ -165,10 +171,10 @@ pub fn delete_unused(request: &PreviewRequest<'_>) -> Result<(), RenderError> {
     }
     for entry in fs::read_dir(request.cache)? {
         let entry = entry?;
-        let is_unused = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| is_preview_name(name) && !used.contains(name));
+        let is_unused = entry.file_name().to_str().is_some_and(|name| {
+            is_preview_name(name) && !used.contains(name)
+                || name.starts_with(PART) && is_abandoned(&entry)
+        });
         if is_unused {
             // Windows refuses to delete a file being played; it goes next time.
             let _ = fs::remove_file(entry.path());
@@ -233,7 +239,13 @@ fn hash(parts: &[String]) -> Result<String, RenderError> {
     Ok(text)
 }
 
-/// Only names made by [`hash`] are ever deleted.
+fn is_abandoned(file: &fs::DirEntry) -> bool {
+    file.metadata()
+        .and_then(|details| details.modified())
+        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > ABANDONED))
+}
+
+/// Only names made by [`hash`] are ever deleted, besides unfinished files.
 fn is_preview_name(name: &str) -> bool {
     name.strip_suffix(".mp4")
         // Used by the first version of this cache.

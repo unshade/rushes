@@ -22,15 +22,71 @@ pub fn still(
     frame: u64,
     (width, height): (u32, u32),
 ) -> Result<Vec<u8>, RenderError> {
+    let output = ["-f", "rawvideo", "-pix_fmt", "rgb24"];
+    let pixels = read(base, media, frame, (width, height), &output)?;
+    let expected = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|count| count.checked_mul(3))
+        .ok_or(RenderError::TooLarge)?;
+    let actual = u64::try_from(pixels.len()).map_err(|_| RenderError::TooLarge)?;
+    if actual != expected {
+        return Err(wrong_length(frame, expected, actual));
+    }
+    Ok(pixels)
+}
+
+/// Same as [`still`], as a JPEG file.
+///
+/// # Errors
+/// Returns [`RenderError`] when FFmpeg fails or the frame does not exist.
+pub fn still_jpeg(
+    base: &Path,
+    media: &Media,
+    frame: u64,
+    size: (u32, u32),
+) -> Result<Vec<u8>, RenderError> {
+    let output = [
+        "-f",
+        "image2pipe",
+        "-c:v",
+        "mjpeg",
+        "-q:v",
+        "4",
+        "-pix_fmt",
+        "yuvj420p",
+    ];
+    let file = read(base, media, frame, size, &output)?;
+    if file.is_empty() {
+        return Err(wrong_length(frame, 1, 0));
+    }
+    Ok(file)
+}
+
+fn wrong_length(frame: u64, expected: u64, actual: u64) -> RenderError {
+    RenderError::WrongLength {
+        what: format!("the picture of frame {frame}, in bytes,"),
+        expected,
+        actual,
+    }
+}
+
+fn read(
+    base: &Path,
+    media: &Media,
+    frame: u64,
+    (width, height): (u32, u32),
+    output: &[&str],
+) -> Result<Vec<u8>, RenderError> {
     let base = std::path::absolute(base)?;
     let work = tempfile::tempdir()?;
     let seek = seek_position(media.rate, frame).ok_or(RenderError::TooLarge)?;
     let mut filter = format!(
-        "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+        "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},\
+         format=gbrp10le"
     );
     if let Some(lut) = &media.lut {
         fs::copy(base.join(lut), work.path().join(LUT))?;
-        filter.push_str(",format=gbrp10le,lut3d=");
+        filter.push_str(",lut3d=");
         filter.push_str(LUT);
     }
     let mut arguments = strings(&["-v", "error", "-ss", &seconds(seek), "-i"]);
@@ -42,24 +98,8 @@ pub fn still(
         "1",
         "-vf",
         &filter,
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "-",
     ]));
-    let pixels = run("ffmpeg", work.path(), arguments)?;
-    let expected = u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|count| count.checked_mul(3))
-        .ok_or(RenderError::TooLarge)?;
-    let actual = u64::try_from(pixels.len()).map_err(|_| RenderError::TooLarge)?;
-    if actual != expected {
-        return Err(RenderError::WrongLength {
-            what: format!("the picture of frame {frame}, in bytes,"),
-            expected,
-            actual,
-        });
-    }
-    Ok(pixels)
+    arguments.extend(strings(output));
+    arguments.push("-".into());
+    Ok(run("ffmpeg", work.path(), arguments)?)
 }

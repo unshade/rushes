@@ -14,22 +14,28 @@ publish = false
 [workspace.dependencies]
 anyhow = "1.0.105"
 assert_cmd = "2.2.2"
+base64 = "0.22"
 directories = "6.0.0"
 clap = { version = "4.6.10", features = ["derive"] }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wayland", "wgpu", "x11"] }
 egui_kittest = "0.38.1"
+interprocess = "2.4.11"
 proptest = "1.12.0"
+rmcp = { version = "3.17.0", default-features = false, features = ["macros", "server", "transport-io"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 rushes-domain = { path = "crates/domain" }
 rushes-engine = { path = "crates/engine" }
 rushes-gui = { path = "crates/gui" }
+rushes-mcp = { path = "crates/mcp" }
 rushes-media = { path = "crates/media" }
 rushes-playback = { path = "crates/playback" }
+schemars = "1.2.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
 tempfile = "3"
 thiserror = "2.0.24"
+tokio = { version = "1", features = ["io-util", "rt-multi-thread"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

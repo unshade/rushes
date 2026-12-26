@@ -18,6 +18,9 @@ Needs [FFmpeg](https://ffmpeg.org) with x264, [rustup](https://rustup.rs) and ei
 
 On Windows, run the script from Git Bash. Design decisions are in [`docs/adr`](docs/adr), contributor rules in [`AGENTS.md`](AGENTS.md).
 
+## Edit with an AI
+Open a project with `rushes open project.json`, then add this MCP server to your AI agent: command `rushes`, argument `mcp`. The agent sees what you are looking at, and its edits appear in the window, where you can undo them. Only you can save.
+
 On Linux, sound also needs the ALSA headers (`libasound2-dev`).
 
 The window uses the [Inter](https://rsms.me/inter/) font, under the [SIL Open Font License](crates/gui/fonts/LICENSE.txt).

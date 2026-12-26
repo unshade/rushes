@@ -1,5 +1,7 @@
 //! The `rushes` binary: command line and the only place where concrete types are wired together.
 
+mod agent;
+mod link;
 mod player;
 mod project_file;
 
@@ -30,6 +32,8 @@ enum Command {
         /// Project file (JSON).
         project: PathBuf,
     },
+    /// Let an AI agent see and edit the project open in the window (MCP server on stdin/stdout).
+    Mcp,
     /// Open a project in the editor window.
     Open {
         /// Project file (JSON).
@@ -58,6 +62,7 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Check { project } => check(&project, &mut io::stdout().lock()),
+        Command::Mcp => mcp(),
         Command::Open { project } => open(&project),
         Command::Probe { files } => probe(&files, &mut io::stdout().lock()),
         Command::Render {
@@ -131,11 +136,24 @@ fn check(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn mcp() -> anyhow::Result<()> {
+    let window = agent::OpenWindow {
+        address: link::address()?,
+    };
+    rushes_mcp::serve(window).map_err(|error| anyhow::anyhow!(error))
+}
+
 fn open(path: &Path) -> anyhow::Result<()> {
     let (mut file, project) = ProjectFile::open(path)?;
     let folder = file.folder().to_owned();
     let player = player::open(&file)?;
+    let project_file = file.path().to_owned();
     let services = rushes_gui::Services {
+        listen: Box::new(move |wake| {
+            link::address()
+                .and_then(|address| link::listen(&address, project_file, wake))
+                .map_err(|error| format!("{error:#}"))
+        }),
         player: Box::new(player),
         load: Box::new(move |request| {
             rushes_media::still(&folder, &request.media, request.frame, request.size)

@@ -15,7 +15,7 @@ use rushes_domain::Project;
 
 pub use player::{Player, PlayerPicture, PlayerStatus};
 pub use stills::{LoadStill, StillRequest};
-pub use view::{EditorView, SaveProject, Services};
+pub use view::{EditorView, Listen, SaveProject, Services, Wake};
 
 /// Opens the window and returns once it is closed.
 ///
@@ -47,6 +47,10 @@ pub fn run(title: &str, project: Project, services: Services) -> eframe::Result 
 struct Window(EditorView);
 
 impl eframe::App for Window {
+    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        self.0.answer_requests(context);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.0.show(ui);
     }

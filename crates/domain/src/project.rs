@@ -124,6 +124,21 @@ impl Timeline {
             .and_then(|(index, (start, _))| Some((index, frame.checked_sub(start)?)))
     }
 
+    /// Picture size with the shape of this timeline and `side` pixels on the longest side.
+    #[must_use]
+    pub fn size_within(&self, side: u32) -> (u32, u32) {
+        let longest = u64::from(self.width.max(self.height));
+        let scale = |length: u32| {
+            u64::from(length)
+                .checked_mul(u64::from(side))
+                .and_then(|scaled| scaled.checked_div(longest))
+                .and_then(|scaled| u32::try_from(scaled).ok())
+                .unwrap_or(side)
+                .max(1)
+        };
+        (scale(self.width), scale(self.height))
+    }
+
     /// Total length in frames.
     #[must_use]
     pub fn frames(&self) -> u64 {

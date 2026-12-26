@@ -16,7 +16,7 @@ Read `docs/adr/` first; this file is the short version. A structural decision ne
 
 ## Code
 - Outside tests, no `unwrap`, `expect`, `panic!`, `list[i]`, bare arithmetic or `as`: use `?`, `get`, `checked_*` or `saturating_*`, and `TryFrom`. Never `unsafe`. Silencing a lint needs a `reason`.
-- Receive a checked `Project`, never raw `ProjectData`. Change projects only through `Edit` (ADR 0005).
+- Receive a checked `Project`, never raw `ProjectData`. Change projects only through `Edit` (ADR 0005). `mcp` asks the window, which holds the only copy (ADR 0009).
 - Time is counted in frames or integer nanoseconds, never floating-point seconds.
 - Never write to, move or delete source footage.
 - Never wait in the window's thread: files, FFmpeg and sound devices go to another thread.
