@@ -79,6 +79,18 @@ impl FrameRate {
         })
     }
 
+    /// Top of the reduced fraction.
+    #[must_use]
+    pub fn numerator(self) -> u32 {
+        self.numerator
+    }
+
+    /// Bottom of the reduced fraction.
+    #[must_use]
+    pub fn denominator(self) -> u32 {
+        self.denominator
+    }
+
     /// First whole nanosecond at which `frame` is on screen, or `None` if it does not fit in a `u64`.
     #[must_use]
     pub fn start_of(self, frame: u64) -> Option<u64> {

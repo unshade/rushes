@@ -479,7 +479,9 @@ dependencies = [
  "assert_cmd",
  "clap",
  "rushes-domain",
+ "rushes-media",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -498,6 +500,17 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "rushes-domain",
+ "thiserror",
+]
+
+[[package]]
+name = "rushes-media"
+version = "0.0.0"
+dependencies = [
+ "rushes-domain",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

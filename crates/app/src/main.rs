@@ -9,7 +9,8 @@ use std::{
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use rushes_domain::Project;
+use rushes_domain::{Project, TimelineId};
+use rushes_media::RenderRequest;
 
 /// AI-assisted video editor.
 #[derive(Debug, Parser)]
@@ -26,12 +27,80 @@ enum Command {
         /// Project file (JSON).
         project: PathBuf,
     },
+    /// Print the size, frame rate and length of video files.
+    Probe {
+        /// Video files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Render a timeline to a new MP4 file.
+    Render {
+        /// Project file (JSON).
+        project: PathBuf,
+        /// Name of the timeline.
+        timeline: String,
+        /// File to create. An existing file is never overwritten.
+        output: PathBuf,
+        /// Longest side in pixels, for a quicker and lighter preview.
+        #[arg(long, value_name = "PIXELS")]
+        max_side: Option<u32>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Check { project } => check(&project, &mut io::stdout().lock()),
+        Command::Probe { files } => probe(&files, &mut io::stdout().lock()),
+        Command::Render {
+            project,
+            timeline,
+            output,
+            max_side,
+        } => render(&project, timeline, &output, max_side),
     }
+}
+
+fn probe(files: &[PathBuf], out: &mut impl Write) -> anyhow::Result<()> {
+    for file in files {
+        let info = rushes_media::probe(file)
+            .with_context(|| format!("cannot probe {}", file.display()))?;
+        writeln!(
+            out,
+            "{}: {}x{}, {}/{} fps, {} frames",
+            file.display(),
+            info.width,
+            info.height,
+            info.rate.numerator(),
+            info.rate.denominator(),
+            info.frames,
+        )?;
+    }
+    Ok(())
+}
+
+fn render(
+    path: &Path,
+    timeline: String,
+    output: &Path,
+    max_side: Option<u32>,
+) -> anyhow::Result<()> {
+    let project = read_project(path)?;
+    // `project.json` alone has an empty parent, so the path is completed first.
+    let path = std::path::absolute(path)?;
+    let request = RenderRequest {
+        project: &project,
+        base: path.parent().unwrap_or(&path),
+        timeline: &TimelineId(timeline),
+        output,
+        max_side,
+    };
+    let mut log = io::stderr().lock();
+    rushes_media::render(&request, |done, total| {
+        // Losing a progress message must not stop a render.
+        let _ = writeln!(log, "clips rendered: {done}/{total}");
+    })?;
+    writeln!(io::stdout(), "{}", output.display())?;
+    Ok(())
 }
 
 fn check(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
