@@ -2,12 +2,14 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{Align2, Button, ComboBox, FontId, Sense, Slider, Ui, WidgetInfo, vec2};
+use eframe::egui::{
+    Align2, Button, ComboBox, FontId, Label, RichText, Sense, Slider, Ui, WidgetInfo, vec2,
+};
 use rushes_domain::{Look, PRESETS, Shot, ShotId, Timeline};
 use rushes_engine::{Edit, LookChange, LutChoice};
 
 use crate::{
-    theme::{TEXT, primary, title},
+    theme::{ALERT, TEXT, primary, title},
     view::{Action, EditorView},
 };
 
@@ -56,7 +58,22 @@ impl EditorView {
 
         ui.add_space(6.0);
         ui.label(title("LUT", 13.0));
+        let camera = self.camera_lut(shot);
+        if let Some(camera) = camera {
+            ui.add(Label::new(RichText::new(format!("Camera: {camera}")).weak()).truncate())
+                .on_hover_text(format!(
+                    "{camera}\n\nAlways applied: it turns the flat colours of the camera into \
+                     normal ones. The menu below adds a style."
+                ));
+        }
         self.lut_menu(ui, id, look, actions);
+        let chosen = look.lut.as_ref().map(|lut| lut.0.as_str());
+        if chosen.is_some() && chosen == camera {
+            ui.colored_label(
+                ALERT,
+                "This is the camera's LUT, already applied. Choose another one to add a style.",
+            );
+        }
         if look.lut.is_some() {
             let strength = Setting {
                 label: "Strength",
@@ -103,6 +120,12 @@ impl EditorView {
         });
     }
 
+    /// Name of the table that converts the colours of the camera.
+    fn camera_lut(&self, shot: &Shot) -> Option<&str> {
+        let media = self.project().data().media.get(&shot.media)?;
+        media.lut.as_ref()?.file_stem()?.to_str()
+    }
+
     fn lut_menu(&self, ui: &mut Ui, id: &ShotId, look: &Look, actions: &mut Vec<Action>) {
         let current = look.lut.as_ref().map(|lut| lut.0.as_str());
         let in_project = self.project().data().luts.keys().map(|lut| &lut.0);
@@ -112,9 +135,12 @@ impl EditorView {
         ComboBox::from_id_salt("lut")
             .width(ui.available_width())
             .truncate()
-            .selected_text(current.unwrap_or("No LUT"))
+            .selected_text(current.unwrap_or("No style LUT"))
             .show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_none(), "No LUT").clicked() {
+                if ui
+                    .selectable_label(current.is_none(), "No style LUT")
+                    .clicked()
+                {
                     actions.push(Action::Edit(Edit::ChangeLook {
                         id: id.clone(),
                         change: LookChange {

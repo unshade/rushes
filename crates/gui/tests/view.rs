@@ -47,7 +47,7 @@ fn project() -> Project {
                 path: "a.mp4".into(),
                 rate,
                 frames: 1000,
-                lut: None,
+                lut: Some("../LUT/Camera D-Log.cube".into()),
             },
         )]),
         luts: BTreeMap::new(),
@@ -181,7 +181,10 @@ fn connected_window() -> (Window, Saved, Sender<Incoming>) {
                         "Holiday",
                         project(),
                         Services {
-                            luts: Box::new(Luts(Mutex::new(vec!["teal".to_owned()]))),
+                            luts: Box::new(Luts(Mutex::new(vec![
+                                "Camera D-Log".to_owned(),
+                                "teal".to_owned(),
+                            ]))),
                             choose_lut: Box::new(|| Some("/downloads/sunset.cube".into())),
                             folder: "/videos".into(),
                             listen: Box::new(|_| incoming.ok_or("already open".to_owned())),
@@ -533,4 +536,22 @@ fn a_preset_loads_settings_that_can_then_be_adjusted() {
 
     click(&mut window, "Natural");
     assert!(look(&window, "ridge").is_neutral());
+}
+
+#[test]
+fn choosing_the_lut_of_the_camera_as_a_style_is_explained() {
+    let (mut window, _) = window();
+    click(&mut window, "ridge");
+    click(&mut window, "Look");
+    assert!(window.query_by_label("Camera: Camera D-Log").is_some());
+
+    open_lut_menu(&mut window);
+    click(&mut window, "Camera D-Log");
+    assert!(look(&window, "ridge").lut_on_log, "not converted twice");
+    assert!(window.query_by_label_contains("already applied").is_some());
+
+    open_lut_menu(&mut window);
+    click(&mut window, "teal");
+    assert!(!look(&window, "ridge").lut_on_log);
+    assert!(window.query_by_label_contains("already applied").is_none());
 }
