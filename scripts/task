@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Runs the Taskfile with the repo-local cargo tools and rustup (Homebrew keeps rustup off PATH).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools/bin:$PATH"
+if [ -d /opt/homebrew/opt/rustup/bin ]; then export PATH="/opt/homebrew/opt/rustup/bin:$PATH"; fi
+if command -v task >/dev/null; then exec task "$@"; fi
+exec go run github.com/go-task/task/v3/cmd/task@v3.55.0 "$@"

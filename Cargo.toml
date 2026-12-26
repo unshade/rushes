@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/unshade/rushes"
+publish = false
+
+# Every external dependency is declared once here; crates opt in with `name.workspace = true`.
+[workspace.dependencies]
+assert_cmd = "2.2.2"
+clap = { version = "4.6.10", features = ["derive"] }
+proptest = "1.12.0"
+thiserror = "2.0.24"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Never panic: return an error instead. Tests are exempt, see clippy.toml.
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# Diagnostics must not be ad-hoc prints.
+dbg_macro = "warn"
+print_stderr = "warn"
+print_stdout = "warn"

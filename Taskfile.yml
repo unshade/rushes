@@ -1,0 +1,51 @@
+version: "3"
+
+vars:
+  # Keep in sync with .github/workflows/ci.yml
+  NEXTEST: 0.9.154
+  LLVM_COV: 0.9.4
+  DENY: 0.22.3
+
+tasks:
+  default:
+    cmds: [task --list]
+    silent: true
+
+  tools:
+    desc: Install the pinned cargo tools into .tools/ (compiles them, takes a few minutes)
+    cmds:
+      - cargo install --locked --root .tools cargo-nextest@{{.NEXTEST}} cargo-llvm-cov@{{.LLVM_COV}} cargo-deny@{{.DENY}}
+
+  run:
+    desc: "Run the app (usage: task run -- --help)"
+    cmds: ["cargo run --quiet --bin rushes -- {{.CLI_ARGS}}"]
+
+  fmt:
+    desc: Format the code
+    cmds: [cargo fmt --all]
+  lint:
+    desc: Formatting, clippy and docs; any warning fails
+    env: { RUSTDOCFLAGS: -D warnings }
+    cmds:
+      - cargo fmt --all --check
+      - cargo clippy --workspace --all-targets --locked -- -D warnings
+      - cargo doc --workspace --no-deps --locked
+  test:
+    desc: All tests
+    cmds: [cargo nextest run --workspace --locked]
+  test:cover:
+    desc: All tests, with line coverage in coverage/lcov.info
+    cmds:
+      - mkdir -p coverage
+      - cargo llvm-cov nextest --workspace --locked --lcov --output-path coverage/lcov.info
+      - cargo llvm-cov report
+  deny:
+    desc: Vulnerabilities, licences and sources of the dependencies
+    cmds: [cargo deny --locked check]
+
+  ci:
+    desc: What CI runs, on this machine only
+    cmds:
+      - task: lint
+      - task: test:cover
+      - task: deny
