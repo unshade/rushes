@@ -68,10 +68,10 @@ pub enum RenderError {
 
 /// Output format shared by every step.
 #[derive(Debug, Clone, Copy)]
-struct Format {
-    width: u32,
-    height: u32,
-    rate: FrameRate,
+pub(crate) struct Format {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rate: FrameRate,
 }
 
 /// Renders a timeline to an H.264 file, calling `progress` with the clips done and their number.
@@ -107,22 +107,67 @@ pub fn render(
     let total = sources.len();
     for (index, source) in sources.iter().enumerate() {
         progress(index, total);
-        render_clip(work.path(), &base, index, source, format)?;
+        render_clip(
+            work.path(),
+            &base,
+            source,
+            format,
+            &clip_name(index),
+            &FINAL,
+        )?;
     }
     progress(total, total);
 
-    let music = project
-        .music
-        .as_ref()
-        .map(|music| (base.join(&music.path), music.start_nanos));
-    join(work.path(), timeline, format, music)?;
+    let clips: Vec<_> = (0..total).map(clip_name).collect();
+    let music = music(request.project, &base);
+    join(work.path(), timeline, format, &clips, music, JOINED, &FINAL)?;
     let joined = work.path().join(JOINED);
-    expect_frames("the video", &joined, timeline.frames())?;
     if output.try_exists()? {
         return Err(RenderError::OutputExists(output));
     }
     fs::rename(joined, output)?;
     Ok(())
+}
+
+/// FFmpeg settings that trade speed for quality.
+pub(crate) struct Encoding {
+    clip: &'static [&'static str],
+    video: &'static [&'static str],
+}
+
+const FINAL: Encoding = Encoding {
+    clip: &["-c:v", "ffv1"],
+    video: &["-c:v", "libx264", "-preset", "fast", "-crf", "18"],
+};
+
+/// Quick to write and to read. A key picture every half second makes seeking fast.
+pub(crate) const PREVIEW: Encoding = Encoding {
+    clip: &[
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "14",
+        "-pix_fmt",
+        "yuv420p",
+    ],
+    video: &[
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "20",
+        "-g",
+        "30",
+    ],
+};
+
+/// Music file and the position it starts from.
+pub(crate) fn music(project: &Project, base: &Path) -> Option<(PathBuf, u64)> {
+    let music = project.data().music.as_ref()?;
+    Some((base.join(&music.path), music.start_nanos))
 }
 
 const JOINED: &str = "joined.mp4";
@@ -131,13 +176,13 @@ pub(crate) const LUT: &str = "lut.cube";
 const AUDIO: &str = "alimiter=limit=0.89:level=false,apad";
 
 /// A clip with the shot and the source video it shows.
-struct ClipSource<'a> {
-    clip: &'a Clip,
-    shot: &'a Shot,
-    media: &'a Media,
+pub(crate) struct ClipSource<'a> {
+    pub(crate) clip: &'a Clip,
+    pub(crate) shot: &'a Shot,
+    pub(crate) media: &'a Media,
 }
 
-fn clip_sources<'a>(
+pub(crate) fn clip_sources<'a>(
     project: &'a Project,
     timeline: &'a Timeline,
 ) -> Result<Vec<ClipSource<'a>>, RenderError> {
@@ -155,7 +200,7 @@ fn clip_sources<'a>(
         .ok_or(RenderError::TooLarge)
 }
 
-fn check_media(base: &Path, sources: &[ClipSource<'_>]) -> Result<(), RenderError> {
+pub(crate) fn check_media(base: &Path, sources: &[ClipSource<'_>]) -> Result<(), RenderError> {
     let mut checked: Vec<&Media> = Vec::new();
     for source in sources {
         if checked.contains(&source.media) {
@@ -171,7 +216,7 @@ fn check_media(base: &Path, sources: &[ClipSource<'_>]) -> Result<(), RenderErro
     Ok(())
 }
 
-fn format(timeline: &Timeline, max_side: Option<u32>) -> Result<Format, RenderError> {
+pub(crate) fn format(timeline: &Timeline, max_side: Option<u32>) -> Result<Format, RenderError> {
     let longest = timeline.width.max(timeline.height);
     let target = max_side.unwrap_or(longest).min(longest);
     // Scales a side and rounds it down to an even number, as encoders require.
@@ -209,12 +254,13 @@ fn clip_name(index: usize) -> String {
     format!("clip-{index}.nut")
 }
 
-fn render_clip(
+pub(crate) fn render_clip(
     work: &Path,
     base: &Path,
-    index: usize,
     source: &ClipSource<'_>,
     format: Format,
+    name: &str,
+    encoding: &Encoding,
 ) -> Result<(), RenderError> {
     let ClipSource { clip, shot, media } = source;
     let seek = seek_position(media.rate, shot.start).ok_or(RenderError::TooLarge)?;
@@ -233,9 +279,9 @@ fn render_clip(
         .ok_or(RenderError::TooLarge)?;
     let filter = clip_filter(length, clip.frames, format, media.lut.is_some())
         .ok_or(RenderError::TooLarge)?;
-    let name = clip_name(index);
 
     let mut arguments = strings(&[
+        "-y",
         "-v",
         "error",
         "-hwaccel",
@@ -247,11 +293,15 @@ fn render_clip(
         "-i",
     ]);
     arguments.push(file_argument(&base.join(&media.path)));
-    arguments.extend(strings(&[
-        "-map", "0:v:0", "-vf", &filter, "-c:v", "ffv1", "-an", &name,
-    ]));
+    arguments.extend(strings(&["-map", "0:v:0", "-vf", &filter, "-an"]));
+    arguments.extend(strings(encoding.clip));
+    arguments.push(name.into());
     run("ffmpeg", work, arguments)?;
-    expect_frames(&format!("clip {index}"), &work.join(name), clip.frames)
+    expect_frames(
+        &format!("shot `{}`", clip.shot.0),
+        &work.join(name),
+        clip.frames,
+    )
 }
 
 /// Shows `length` source frames during `frames` output frames, then fits them to the format.
@@ -287,19 +337,22 @@ fn time_base(rate: FrameRate) -> String {
     format!("{}/{}", rate.denominator(), rate.numerator())
 }
 
-fn join(
+pub(crate) fn join(
     work: &Path,
     timeline: &Timeline,
     format: Format,
+    clips: &[String],
     music: Option<(PathBuf, u64)>,
+    output: &str,
+    encoding: &Encoding,
 ) -> Result<(), RenderError> {
     let length = timeline
         .rate
         .start_of(timeline.frames())
         .ok_or(RenderError::TooLarge)?;
-    let mut arguments = strings(&["-v", "error"]);
-    for index in 0..timeline.clips.len() {
-        arguments.extend(strings(&["-i", &clip_name(index)]));
+    let mut arguments = strings(&["-y", "-v", "error"]);
+    for clip in clips {
+        arguments.extend(strings(&["-i", clip]));
     }
     let has_music = music.is_some();
     if let Some((path, start)) = music {
@@ -309,26 +362,21 @@ fn join(
     let filter = join_filter(timeline, format).ok_or(RenderError::TooLarge)?;
     arguments.extend(strings(&["-filter_complex", &filter, "-map", "[video]"]));
     if has_music {
-        let track = format!("{}:a:0", timeline.clips.len());
+        let track = format!("{}:a:0", clips.len());
         arguments.extend(strings(&[
             "-map", &track, "-af", AUDIO, "-c:a", "aac", "-b:a", "320k", "-ar", "48000",
         ]));
     }
+    arguments.extend(strings(encoding.video));
     arguments.extend(strings(&[
         "-t",
         &seconds(length),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "18",
         "-movflags",
         "+faststart",
-        JOINED,
+        output,
     ]));
     run("ffmpeg", work, arguments)?;
-    Ok(())
+    expect_frames("the video", &work.join(output), timeline.frames())
 }
 
 /// Chains the clips two by two, with a cut or a dissolve between them.

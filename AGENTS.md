@@ -19,6 +19,7 @@ Read `docs/adr/` first; this file is the short version. A structural decision ne
 - Receive a checked `Project`, never raw `ProjectData`. Change projects only through `Edit` (ADR 0005).
 - Time is counted in frames or integer nanoseconds, never floating-point seconds.
 - Never write to, move or delete source footage.
+- Never wait in the window's thread: files, FFmpeg and sound devices go to another thread.
 
 ## Tests (ADR 0002)
 - Name tests after the behaviour (`new_rejects_a_zero_part`). Use `proptest` for rules that hold for every input.

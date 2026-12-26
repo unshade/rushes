@@ -2,7 +2,7 @@
 
 An AI-assisted video editor: give it rushes and a music track, let an AI agent propose an edit over MCP, review it in a GUI, comment, and render.
 
-**Status: early development.** It can render simple cuts, dissolves and music from a project file. A first editor window shows the timeline and edits clips. No playback, effects or grading yet. Targets macOS, Windows and Linux.
+**Status: early development.** It can render simple cuts, dissolves and music from a project file. An editor window plays the timeline with sound and edits clips. No effects or grading yet. Targets macOS, Windows and Linux.
 
 ## Development
 
@@ -17,6 +17,10 @@ Needs [FFmpeg](https://ffmpeg.org) with x264, [rustup](https://rustup.rs) and ei
 ```
 
 On Windows, run the script from Git Bash. Design decisions are in [`docs/adr`](docs/adr), contributor rules in [`AGENTS.md`](AGENTS.md).
+
+On Linux, sound also needs the ALSA headers (`libasound2-dev`).
+
+The window uses the [Inter](https://rsms.me/inter/) font, under the [SIL Open Font License](crates/gui/fonts/LICENSE.txt).
 
 ## Licence
 

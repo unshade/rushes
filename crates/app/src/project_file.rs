@@ -26,6 +26,10 @@ impl ProjectFile {
         Ok((Self { path, text }, project))
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Folder that relative paths of the project start from.
     pub(crate) fn folder(&self) -> &Path {
         self.path.parent().unwrap_or(&self.path)

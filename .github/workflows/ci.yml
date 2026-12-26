@@ -21,6 +21,7 @@ jobs:
         with:
           version: 3.55.0
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev   # sound, on Linux
       - run: task lint
 
   test:
@@ -43,7 +44,7 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in
-            Linux) sudo apt-get update -q && sudo apt-get install -yq ffmpeg ;;
+            Linux) sudo apt-get update -q && sudo apt-get install -yq ffmpeg libasound2-dev ;;
             macOS) brew install --quiet ffmpeg ;;
             Windows) choco install ffmpeg --yes --no-progress ;;
           esac
@@ -66,7 +67,7 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in
-            Linux) sudo apt-get update -q && sudo apt-get install -yq ffmpeg ;;
+            Linux) sudo apt-get update -q && sudo apt-get install -yq ffmpeg libasound2-dev ;;
             macOS) brew install --quiet ffmpeg ;;
             Windows) choco install ffmpeg --yes --no-progress ;;
           esac
