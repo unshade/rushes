@@ -1,0 +1,19 @@
+# cargo-deny: known vulnerabilities, licences and sources of every dependency.
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# Must stay compatible with AGPL-3.0-or-later.
+allow = ["AGPL-3.0-or-later", "Apache-2.0", "MIT", "Unicode-3.0"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
