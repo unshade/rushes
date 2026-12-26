@@ -111,6 +111,18 @@ impl FrameRate {
             .checked_div(ticks_per_frame)?;
         u64::try_from(frame).ok()
     }
+
+    /// Frame that starts closest to `nanos`, or `None` if it does not fit in a `u64`.
+    ///
+    /// Unlike [`frame_at`](Self::frame_at), it finds a frame again from its rounded start time.
+    #[must_use]
+    pub fn nearest_frame(self, nanos: u64) -> Option<u64> {
+        let frame = self.frame_at(nanos)?;
+        let next = frame.checked_add(1)?;
+        let since = nanos.saturating_sub(self.start_of(frame)?);
+        let until = self.start_of(next)?.saturating_sub(nanos);
+        Some(if until < since { next } else { frame })
+    }
 }
 
 fn greatest_common_divisor(a: u32, b: u32) -> u32 {
@@ -194,6 +206,26 @@ mod tests {
             if let Some(before) = start.checked_sub(1) {
                 prop_assert_eq!(rate.frame_at(before), frame.checked_sub(1));
             }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_time_in_milliseconds_leads_back_to_its_frame(
+            fps in 1_u32..=240,
+            is_ntsc: bool,
+            frame in 0_u64..10_000_000,
+        ) {
+            let rate = if is_ntsc {
+                FrameRate::new(fps.saturating_mul(1000), 1001).unwrap()
+            } else {
+                FrameRate::new(fps, 1).unwrap()
+            };
+            let start = rate.start_of(frame).unwrap();
+            let milliseconds = start.saturating_add(500_000) / 1_000_000;
+
+            let rounded = milliseconds.saturating_mul(1_000_000);
+            prop_assert_eq!(rate.nearest_frame(rounded), Some(frame));
         }
     }
 }

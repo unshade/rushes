@@ -12,10 +12,14 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 directories.workspace = true
+interprocess.workspace = true
 rushes-domain.workspace = true
+rushes-engine.workspace = true
 rushes-gui.workspace = true
+rushes-mcp.workspace = true
 rushes-media.workspace = true
 rushes-playback.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

@@ -241,6 +241,80 @@ fn a_new_edit_forgets_what_could_be_redone() {
     assert_eq!(order(&editor), "ac");
 }
 
+fn start_and_end(editor: &Editor) -> (u64, u64) {
+    let shot = &editor.project().data().shots[&ShotId("a".into())];
+    (shot.start, shot.end)
+}
+
+fn shift(nanos: i64) -> Edit {
+    Edit::ShiftShot {
+        id: ShotId("a".into()),
+        nanos,
+    }
+}
+
+#[test]
+fn a_shifted_shot_keeps_its_length_and_stays_inside_its_source() {
+    let mut editor = Editor::new(project());
+
+    editor.apply(shift(2_000_000_000)).unwrap();
+    assert_eq!(start_and_end(&editor), (120, 220));
+    editor.apply(shift(-1_000_000_000)).unwrap();
+    assert_eq!(start_and_end(&editor), (60, 160));
+    editor.apply(shift(-5_000_000_000)).unwrap();
+    assert_eq!(start_and_end(&editor), (0, 100));
+
+    assert!(editor.apply(shift(60_000_000_000)).is_err());
+    assert_eq!(start_and_end(&editor), (0, 100));
+}
+
+#[test]
+fn edits_made_together_are_undone_together() {
+    let mut editor = Editor::new(project());
+
+    editor
+        .apply_all(vec![shift(1_000_000_000), shift(1_000_000_000)])
+        .unwrap();
+    assert_eq!(start_and_end(&editor), (120, 220));
+
+    assert!(editor.undo());
+    assert_eq!(start_and_end(&editor), (0, 100));
+}
+
+#[test]
+fn one_refused_edit_refuses_them_all() {
+    let mut editor = Editor::new(project());
+    let bad = Edit::RemoveClip {
+        timeline: classic(),
+        at: 9,
+    };
+
+    assert!(editor.apply_all(vec![shift(1_000_000_000), bad]).is_err());
+
+    assert_eq!(editor.project(), &project());
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn the_revision_only_changes_with_the_project() {
+    let mut editor = Editor::new(project());
+    let mut last = editor.revision();
+    let mut has_changed = |editor: &Editor| {
+        let changed = editor.revision() != last;
+        last = editor.revision();
+        changed
+    };
+
+    assert!(!editor.undo() && editor.apply(shift(i64::MAX)).is_err());
+    assert!(!has_changed(&editor));
+    editor.apply(shift(1_000_000_000)).unwrap();
+    assert!(has_changed(&editor));
+    editor.undo();
+    assert!(has_changed(&editor));
+    editor.redo();
+    assert!(has_changed(&editor));
+}
+
 fn any_clip() -> impl Strategy<Value = Clip> {
     ("[a-d]", 0_u64..200, 0_u64..60).prop_map(|(name, frames, dissolve)| Clip {
         shot: ShotId(name),
@@ -256,6 +330,14 @@ fn any_edit() -> impl Strategy<Value = Edit> {
         ("[a-d]", 0_u64..1100, 0_u64..1100).prop_map(|(name, start, end)| Edit::SetShot {
             id: ShotId(name),
             shot: shot(start, end),
+        }),
+        ("[a-d]", any::<i64>()).prop_map(|(name, nanos)| Edit::ShiftShot {
+            id: ShotId(name),
+            nanos,
+        }),
+        ("[a-d]", -2_000_000_000_i64..2_000_000_000).prop_map(|(name, nanos)| Edit::ShiftShot {
+            id: ShotId(name),
+            nanos,
         }),
         (at.clone(), any_clip()).prop_map(|(at, clip)| Edit::InsertClip {
             timeline: classic(),

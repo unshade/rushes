@@ -12,7 +12,7 @@ use crate::{
     player::PlayerStatus,
     theme::{self, ALERT, Icon, RADIUS, TEXT, WEAK, card, icon_button, picture, primary, title},
     timeline::{frame_at, position},
-    view::{Action, EditorView, shifted, time},
+    view::{Action, EditorView, time},
 };
 
 const GAP: f32 = 12.0;
@@ -179,7 +179,7 @@ impl EditorView {
         let Some(timeline) = self.current() else {
             return;
         };
-        let (width, height) = crate::view::size(timeline, 960);
+        let (width, height) = timeline.size_within(960);
         let side = |side: u32| u16::try_from(side).map_or(1.0, f32::from);
         let shape = side(width) / side(height);
         let width = area.width().min(area.height() * shape);
@@ -213,17 +213,16 @@ impl EditorView {
             Stroke::new(1.0, Color32::from_white_alpha(26)),
             StrokeKind::Inside,
         );
-        if let Some(message) = &self.message {
+        let error = self.message.as_ref().map(|text| (text, ALERT));
+        let note = self.note.as_ref().map(|text| (text, TEXT));
+        if let Some((message, ink)) = error.or(note) {
             let note = Rect::from_center_size(
                 pos2(screen.center().x, screen.bottom() - 34.0),
                 vec2(area.width().min(460.0), 36.0),
             );
             ui.painter()
                 .rect_filled(note, CornerRadius::same(18), Color32::from_black_alpha(200));
-            ui.put(
-                note,
-                Label::new(title(message, 13.0).color(ALERT)).truncate(),
-            );
+            ui.put(note, Label::new(title(message, 13.0).color(ink)).truncate());
         }
     }
 
@@ -272,18 +271,16 @@ impl EditorView {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 8.0;
-            for (label, nanos, later) in [
-                ("-1 s", 1_000_000_000, false),
-                ("-0.1 s", 100_000_000, false),
-                ("+0.1 s", 100_000_000, true),
-                ("+1 s", 1_000_000_000, true),
+            for (label, nanos) in [
+                ("-1 s", -1_000_000_000),
+                ("-0.1 s", -100_000_000),
+                ("+0.1 s", 100_000_000),
+                ("+1 s", 1_000_000_000),
             ] {
-                if ui.button(label).clicked()
-                    && let Some(step) = media.rate.frame_at(nanos)
-                {
-                    actions.push(Action::Edit(Edit::SetShot {
+                if ui.button(label).clicked() {
+                    actions.push(Action::Edit(Edit::ShiftShot {
                         id: clip.shot.clone(),
-                        shot: shifted(shot, step, later),
+                        nanos,
                     }));
                 }
             }

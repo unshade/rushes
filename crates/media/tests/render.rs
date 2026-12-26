@@ -13,7 +13,7 @@ use rushes_domain::{
 };
 use rushes_media::{
     PictureReader, Preview, PreviewRequest, RenderError, RenderRequest, SoundReader, delete_unused,
-    prepare_clip, probe, render, still,
+    prepare_clip, probe, render, still, still_jpeg,
 };
 
 const SOURCE_FRAMES: u64 = 50;
@@ -443,4 +443,38 @@ fn sound_follows_the_music_and_lasts_as_long_as_the_video() {
         "{}",
         start.len()
     );
+}
+
+#[test]
+fn a_jpeg_still_shows_the_requested_frame() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    let data = project(vec![]);
+    let media = data.media.values().next().unwrap();
+
+    let picture = still_jpeg(folder.path(), media, 22, (64, 36)).unwrap();
+    fs::write(folder.path().join("still.jpg"), picture).unwrap();
+
+    let shown = brightness(folder.path(), "still.jpg")[0];
+    let expected = brightness(folder.path(), "source.mp4")[22];
+    assert!((shown - expected).abs() < 1.5, "{shown} {expected}");
+    assert!(still_jpeg(folder.path(), media, 100_000, (64, 36)).is_err());
+}
+
+#[test]
+fn only_old_unfinished_previews_are_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    create_source(folder.path());
+    let data = project(vec![clip("slow", 10, 0)]);
+    preview_of(folder.path(), &data, &[0]);
+    let cache = folder.path().join("cache");
+    let old = fs::File::create(cache.join("part-1-0.mp4")).unwrap();
+    old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(48))
+        .unwrap();
+    fs::write(cache.join("part-2-0.mp4"), "being written").unwrap();
+
+    preview_of(folder.path(), &data, &[]);
+
+    assert!(!cache.join("part-1-0.mp4").exists());
+    assert!(cache.join("part-2-0.mp4").exists());
 }

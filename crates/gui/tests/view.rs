@@ -7,7 +7,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Sender, channel},
+    },
 };
 
 use eframe::egui::accesskit::Role;
@@ -16,6 +19,7 @@ use rushes_domain::{
     Clip, FORMAT, FrameRate, Media, MediaId, Project, ProjectData, Shot, ShotId, Timeline,
     TimelineId,
 };
+use rushes_engine::{Edit, Incoming, Reply, Request};
 use rushes_gui::{EditorView, Player, PlayerPicture, PlayerStatus, Services};
 
 fn project() -> Project {
@@ -112,11 +116,19 @@ impl Player for TenPictures {
     }
 }
 
+type Window = Harness<'static, Option<EditorView>>;
+type Saved = Arc<Mutex<Vec<Project>>>;
+
 /// The window, and the projects it has saved. Saving fails once `saved` holds two projects.
-fn window() -> (
-    Harness<'static, Option<EditorView>>,
-    Arc<Mutex<Vec<Project>>>,
-) {
+fn window() -> (Window, Saved) {
+    let (harness, saved, _) = connected_window();
+    (harness, saved)
+}
+
+/// The same, with a way to send requests as another program would.
+fn connected_window() -> (Window, Saved, Sender<Incoming>) {
+    let (requests, incoming) = channel();
+    let mut incoming = Some(incoming);
     let saved = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&saved);
     let mut harness = Harness::builder()
@@ -124,12 +136,14 @@ fn window() -> (
         .build_ui_state(
             move |ui, view: &mut Option<EditorView>| {
                 let log = Arc::clone(&log);
-                view.get_or_insert_with(|| {
+                let view = view.get_or_insert_with(|| {
+                    let incoming = incoming.take();
                     EditorView::new(
                         ui.ctx(),
                         "Holiday",
                         project(),
                         Services {
+                            listen: Box::new(|_| incoming.ok_or("already open".to_owned())),
                             player: Box::new(TenPictures::default()),
                             load: Box::new(|_| Err("no pictures in tests".to_owned())),
                             save: Box::new(move |project| {
@@ -142,13 +156,14 @@ fn window() -> (
                             }),
                         },
                     )
-                })
-                .show(ui);
+                });
+                view.answer_requests(ui.ctx());
+                view.show(ui);
             },
             None,
         );
     harness.run_steps(3);
-    (harness, saved)
+    (harness, saved, requests)
 }
 
 fn click(harness: &mut Harness<'_, Option<EditorView>>, label: &str) {
@@ -272,4 +287,110 @@ fn pause_and_edits_stop_playback() {
         assert_eq!(window.state().as_ref().unwrap().playhead(), stopped);
         assert!(window.query_by_label("Play").is_some());
     }
+}
+
+fn ask(
+    window: &mut Harness<'_, Option<EditorView>>,
+    requests: &Sender<Incoming>,
+    request: Request,
+) -> Reply {
+    let (reply, answer) = channel();
+    requests.send(Incoming { request, reply }).unwrap();
+    window.run_steps(3);
+    answer.try_recv().unwrap()
+}
+
+fn shift_peak(revision: u64) -> Request {
+    Request::Edit {
+        revision,
+        edits: vec![Edit::ShiftShot {
+            id: ShotId("peak".into()),
+            nanos: 1_000_000_000,
+        }],
+        note: "Peak starts 1 s later".to_owned(),
+    }
+}
+
+#[test]
+fn an_edit_from_another_program_is_shown_and_the_user_can_undo_it() {
+    let (mut window, _, requests) = connected_window();
+    let before = ask(&mut window, &requests, Request::Read).unwrap();
+
+    let after = ask(&mut window, &requests, shift_peak(before.revision)).unwrap();
+
+    assert_eq!(
+        after.project.data().shots[&ShotId("peak".into())].start,
+        150
+    );
+    assert!(before.is_saved && !after.is_saved);
+    assert_eq!((after.playhead, after.selected), (200, Some(2)));
+    assert!(window.query_by_label("Peak starts 1 s later").is_some());
+
+    click(&mut window, "Undo");
+    assert_eq!(data(&window), before.project.data());
+}
+
+#[test]
+fn an_edit_based_on_an_old_state_is_refused() {
+    let (mut window, _, requests) = connected_window();
+    let read = ask(&mut window, &requests, Request::Read).unwrap();
+    click(&mut window, "ridge");
+    click(&mut window, "Remove clip");
+
+    for request in [
+        shift_peak(read.revision),
+        Request::Undo {
+            revision: read.revision,
+        },
+    ] {
+        let error = ask(&mut window, &requests, request).unwrap_err();
+        assert!(error.contains("read it again"), "{error}");
+    }
+
+    assert_eq!(order(&window, "classic"), ["lake", "peak"]);
+}
+
+#[test]
+fn a_refused_request_is_explained_to_the_other_program_only() {
+    let (mut window, _, requests) = connected_window();
+    let read = ask(&mut window, &requests, Request::Read).unwrap();
+    let edit = Request::Edit {
+        revision: read.revision,
+        edits: vec![Edit::RemoveClip {
+            timeline: TimelineId("classic".into()),
+            at: 9,
+        }],
+        note: "Shorter".to_owned(),
+    };
+    let show = Request::Show {
+        timeline: TimelineId("nope".into()),
+        frame: 0,
+        play: false,
+    };
+
+    assert!(ask(&mut window, &requests, edit).unwrap_err().contains('9'));
+    assert!(
+        ask(&mut window, &requests, show)
+            .unwrap_err()
+            .contains("nope")
+    );
+
+    assert_eq!(data(&window), read.project.data());
+    assert!(window.query_by_label("Shorter").is_none());
+}
+
+#[test]
+fn another_program_can_show_and_play_a_passage() {
+    let (mut window, _, requests) = connected_window();
+    let show = |frame, play| Request::Show {
+        timeline: TimelineId("short".into()),
+        frame,
+        play,
+    };
+
+    let shown = ask(&mut window, &requests, show(120, false)).unwrap();
+    assert_eq!((shown.timeline.0.as_str(), shown.playhead), ("short", 120));
+
+    ask(&mut window, &requests, show(50, true)).unwrap();
+    assert!(window.query_by_label("Pause").is_some());
 }

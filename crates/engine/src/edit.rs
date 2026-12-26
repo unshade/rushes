@@ -1,10 +1,11 @@
 //! The changes that can be made to a project.
 
 use rushes_domain::{Clip, Project, ProjectData, ProjectError, Shot, ShotId, Timeline, TimelineId};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// One change to a project. Clip positions count from 0.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Edit {
     /// Adds a shot, or replaces it in every timeline that uses it.
     SetShot {
@@ -12,6 +13,13 @@ pub enum Edit {
         id: ShotId,
         /// New content.
         shot: Shot,
+    },
+    /// Takes a shot earlier or later in its source, keeping its length, in every timeline.
+    ShiftShot {
+        /// Name of the shot.
+        id: ShotId,
+        /// Distance in nanoseconds; negative is earlier. It stops at the start of the source.
+        nanos: i64,
     },
     /// Inserts a clip before position `at`; the number of clips appends it.
     InsertClip {
@@ -55,6 +63,9 @@ pub enum EditError {
     /// The timeline does not exist.
     #[error("unknown timeline `{}`", .0.0)]
     UnknownTimeline(TimelineId),
+    /// The shot does not exist.
+    #[error("unknown shot `{}`", .0.0)]
+    UnknownShot(ShotId),
     /// There is no such position in the timeline.
     #[error("no clip position {at} in timeline `{}`", .timeline.0)]
     UnknownPosition {
@@ -76,6 +87,7 @@ impl Edit {
             Self::SetShot { id, shot } => {
                 data.shots.insert(id, shot);
             }
+            Self::ShiftShot { id, nanos } => shift(&mut data, &id, nanos)?,
             Self::InsertClip { timeline, at, clip } => {
                 let clips = &mut timeline_mut(&mut data, &timeline)?.clips;
                 if at > clips.len() {
@@ -110,6 +122,30 @@ impl Edit {
         }
         Ok(Project::try_from(data)?)
     }
+}
+
+fn shift(data: &mut ProjectData, id: &ShotId, nanos: i64) -> Result<(), EditError> {
+    let unknown = || EditError::UnknownShot(id.clone());
+    let shot = data.shots.get_mut(id).ok_or_else(unknown)?;
+    let media = data.media.get(&shot.media).ok_or_else(unknown)?;
+    // A distance too large to count is refused by the check of the whole project.
+    let step = media
+        .rate
+        .nearest_frame(nanos.unsigned_abs())
+        .unwrap_or(u64::MAX);
+    let step = if nanos < 0 {
+        step.min(shot.start)
+    } else {
+        step
+    };
+    for frame in [&mut shot.start, &mut shot.end] {
+        *frame = if nanos < 0 {
+            frame.saturating_sub(step)
+        } else {
+            frame.saturating_add(step)
+        };
+    }
+    Ok(())
 }
 
 fn timeline_mut<'a>(
