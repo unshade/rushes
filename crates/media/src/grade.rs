@@ -44,29 +44,27 @@ pub(crate) fn filters(
         };
     }
     let lut = read(&grade.lut)?;
+    let has_glow = look.glow > 0;
     let main = Cube::of(FINE, |input| {
-        develop(input, look, camera.as_ref(), lut.as_ref())
+        let colour = develop(input, look, camera.as_ref(), lut.as_ref());
+        if has_glow {
+            colour
+        } else {
+            finish(curve(colour, look), look)
+        }
     });
     main.write(&folder.join("main.cube"))?;
     let mut filters = format!("format=gbrp12le,{}", table("main"));
-    if look.fantasy > 0 {
-        let strength = percent(look.fantasy);
+    if has_glow {
+        // The glow comes between these steps, so they need their own tables.
         for (name, cube) in [
-            (
-                "curve",
-                Cube::of(COARSE, |input| {
-                    mix(input, contrast(input, 0.22, 0.03), strength)
-                }),
-            ),
+            ("curve", Cube::of(COARSE, |input| curve(input, look))),
             ("lights", Cube::of(COARSE, highlights)),
-            (
-                "tone",
-                Cube::of(COARSE, |input| mix(input, dream_tones(input), strength)),
-            ),
+            ("finish", Cube::of(COARSE, |input| finish(input, look))),
         ] {
             cube.write(&folder.join(format!("{name}.cube")))?;
         }
-        filters.push_str(&glow(size, look.fantasy));
+        filters.push_str(&glow(size, share(look.glow)));
     }
     Ok(Some(filters))
 }
@@ -94,15 +92,10 @@ fn develop(input: Colour, look: &Look, camera: Option<&Cube>, lut: Option<&Cube>
         }
         None => normal,
     };
-    let plain = saturate(adjust(styled, look), percent(look.saturation));
-    if look.fantasy == 0 {
-        return limit(plain);
-    }
-    mix(
-        limit(plain),
-        base_of_dream(styled, look),
-        percent(look.fantasy),
-    )
+    // The glow needs highlights that are not already white.
+    let soft = mix(styled, styled.map(soften), share(look.glow).min(1.0));
+    let colour = contrast(adjust(soft, look), contrast_amount(look), 0.02);
+    limit(enrich(first_tones(colour, look), look))
 }
 
 /// Temperature and shadows.
@@ -116,39 +109,59 @@ fn adjust(colour: Colour, look: &Look) -> Colour {
     warmed.map(|part| part * lifted / light.max(1e-4))
 }
 
-/// Preparation of the dreamy style: soft highlights, light contrast, richer pale colours.
-fn base_of_dream(colour: Colour, look: &Look) -> Colour {
-    let soft = colour.map(|part| {
-        if part > 0.85 {
-            0.85 + 0.15 * ((part - 0.85) / 0.15).tanh()
-        } else {
-            part
-        }
-    });
-    let colour = contrast(adjust(soft, look), 0.22, 0.02);
+/// Bends the brightest values instead of cutting them.
+fn soften(part: f32) -> f32 {
+    if part > 0.85 {
+        0.85 + 0.15 * ((part - 0.85) / 0.15).tanh()
+    } else {
+        part
+    }
+}
+
+/// Light split tone, before the pale colours are strengthened.
+fn first_tones(colour: Colour, look: &Look) -> Colour {
+    let amount = share(look.split_tone);
     let light = luminance(colour).clamp(0.0, 1.0);
     let dark = (1.0 - light).powi(3) * smooth(0.0, 0.08, light);
     let bright = smooth(0.35, 0.85, light);
-    let colour = tint(colour, [-0.010, 0.002, 0.016], dark);
-    let colour = tint(colour, [0.016, 0.004, -0.014], bright);
+    let colour = tint(colour, [-0.010, 0.002, 0.016], dark * amount);
+    tint(colour, [0.016, 0.004, -0.014], bright * amount)
+}
 
+/// Strengthens the pale colours, and moves blue skies slightly towards cyan.
+fn enrich(colour: Colour, look: &Look) -> Colour {
     let [red, green, blue] = colour;
     let vividness = red.max(green).max(blue) - red.min(green).min(blue);
-    let boost = percent(look.saturation) * (1.0 + 0.30 * (-vividness / 0.22).exp());
+    let boost = 1.0 + percent(look.vibrance) * (-vividness / 0.22).exp();
     let colour = saturate(colour, boost);
     let [red, green, blue] = colour;
     let sky = smooth(0.04, 0.25, blue - red.max(green * 0.96));
-    limit(tint(colour, [-0.010, 0.013, -0.012], sky))
+    tint(
+        colour,
+        [-0.010, 0.013, -0.012],
+        sky * share(look.split_tone),
+    )
 }
 
-/// Blue shadows, warm highlights, richer colours.
-fn dream_tones(colour: Colour) -> Colour {
+/// Second half of the contrast.
+fn curve(colour: Colour, look: &Look) -> Colour {
+    limit(contrast(colour, contrast_amount(look), 0.03))
+}
+
+/// Main split tone, then saturation.
+fn finish(colour: Colour, look: &Look) -> Colour {
+    let amount = share(look.split_tone);
     let light = luminance(colour);
     // Black stays neutral.
     let dark = (1.0 - smooth(0.0, 0.55, light)) * smooth(0.0, 0.10, light);
-    let colour = tint(colour, [-0.030, 0.018, 0.055], dark);
-    let colour = tint(colour, [0.055, 0.008, -0.045], smooth(0.4, 0.95, light));
-    limit(saturate(colour, 1.24))
+    let bright = smooth(0.4, 0.95, light);
+    let colour = tint(colour, [-0.030, 0.018, 0.055], dark * amount);
+    let colour = tint(colour, [0.055, 0.008, -0.045], bright * amount);
+    limit(saturate(colour, percent(look.saturation)))
+}
+
+fn contrast_amount(look: &Look) -> f32 {
+    0.22 * f32::from(look.contrast) / 50.0
 }
 
 fn highlights(colour: Colour) -> Colour {
@@ -158,8 +171,7 @@ fn highlights(colour: Colour) -> Colour {
 
 /// Soft glow over the whole picture, then a wider one around the bright areas. The blurs work on a
 /// small copy, so that they are quick and look the same at every size.
-fn glow((width, height): (u32, u32), strength: u8) -> String {
-    let strength = percent(strength);
+fn glow((width, height): (u32, u32), strength: f32) -> String {
     let longest = width.max(height);
     let shrink = longest.checked_div(BLUR_SIDE).unwrap_or(1).max(1);
     let small = |side: u32| side.checked_div(shrink).unwrap_or(side).max(1);
@@ -185,7 +197,7 @@ fn glow((width, height): (u32, u32), strength: u8) -> String {
         blur(0.014),
         blur(0.042),
         dim(0.38 * strength),
-        table("tone"),
+        table("finish"),
     )
 }
 
@@ -223,6 +235,11 @@ fn smooth(from: f32, to: f32, value: f32) -> f32 {
     share * share * (3.0 - 2.0 * share)
 }
 
+/// Strength of a style setting: 1 at 50, the value used by the Fantasy preset.
+fn share(value: u8) -> f32 {
+    f32::from(value) / 50.0
+}
+
 fn percent(value: u8) -> f32 {
     f32::from(value) / 100.0
 }
@@ -233,10 +250,15 @@ mod tests {
 
     const GREY: Colour = [0.4; 3];
 
+    /// Every step but the glow.
+    fn styled(input: Colour, look: &Look) -> Colour {
+        finish(curve(develop(input, look, None, None), look), look)
+    }
+
     fn developed(input: Colour, change: impl FnOnce(&mut Look)) -> Colour {
         let mut look = Look::default();
         change(&mut look);
-        develop(input, &look, None, None)
+        styled(input, &look)
     }
 
     #[test]
@@ -274,14 +296,52 @@ mod tests {
     }
 
     #[test]
-    fn the_dreamy_style_keeps_black_and_never_leaves_the_limits() {
-        let dream = |input| dream_tones(developed(input, |look| look.fantasy = 100));
+    fn style_settings_do_what_they_say() {
+        let spread = |look: &Look| {
+            let result = |light: f32| styled([light; 3], look)[1];
+            result(0.75) - result(0.25)
+        };
+        let with = |contrast| Look {
+            contrast,
+            ..Look::default()
+        };
+        assert!(spread(&with(50)) > 0.52 && spread(&with(-50)) < 0.48);
 
-        assert_eq!(dream([0.0; 3]), [0.0; 3]);
-        for input in [[1.0; 3], [1.0, 0.0, 0.0], [0.0, 0.2, 1.0], [0.05; 3]] {
-            assert!(dream(input).iter().all(|part| (0.0..=1.0).contains(part)));
+        let split = Look {
+            split_tone: 50,
+            ..Look::default()
+        };
+        let ([dark_red, _, dark_blue], [red, _, blue]) =
+            (styled([0.12; 3], &split), styled([0.85; 3], &split));
+        assert!(dark_blue > dark_red && red > blue);
+
+        let vibrance = Look {
+            vibrance: 100,
+            ..Look::default()
+        };
+        let gain = |colour: Colour| {
+            let range = |[red, _, blue]: Colour| red - blue;
+            range(styled(colour, &vibrance)) / range(colour)
+        };
+        assert!(gain([0.52, 0.5, 0.48]) > 1.7 && gain([0.8, 0.4, 0.1]) < 1.1);
+    }
+
+    #[test]
+    fn styles_keep_black_and_never_leave_the_limits() {
+        for preset in rushes_domain::PRESETS {
+            let look = Look {
+                contrast: preset.contrast,
+                saturation: preset.saturation,
+                vibrance: preset.vibrance,
+                split_tone: preset.split_tone,
+                glow: preset.glow,
+                ..Look::default()
+            };
+            assert_eq!(styled([0.0; 3], &look), [0.0; 3]);
+            for input in [[1.0; 3], [1.0, 0.0, 0.0], [0.0, 0.2, 1.0], [0.05; 3]] {
+                let result = styled(input, &look);
+                assert!(result.iter().all(|part| (0.0..=1.0).contains(part)));
+            }
         }
-        let [red, _, blue] = dream([0.12; 3]);
-        assert!(blue > red, "shadows are blue");
     }
 }

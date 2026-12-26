@@ -251,6 +251,20 @@ fn the_agent_is_told_what_is_wrong() {
                 json!({ "revision": 0, "note": "", "edits": [{ "action": "explode" }] }),
                 "explode",
             ),
+            (
+                "edit_project",
+                json!({ "revision": 0, "note": "", "edits": [
+                    { "action": "set_look", "shot": "golden", "fantasy": 80 }
+                ] }),
+                "fantasy",
+            ),
+            (
+                "edit_project",
+                json!({ "revision": 0, "note": "", "edits": [
+                    { "action": "set_look", "shot": "golden", "preset": "dreamy" }
+                ] }),
+                "unknown preset `dreamy`",
+            ),
         ] {
             let error = call(&agent, tool, arguments).await.unwrap_err();
             assert!(error.contains(expected), "{error}");
@@ -271,12 +285,16 @@ fn an_agent_can_give_a_shot_a_look() {
 
         let settings = json!({ "lut": "teal", "lut_strength": 60 });
         let teal = state(&agent, "edit_project", set(&before, settings)).await;
-        let both = state(&agent, "edit_project", set(&teal, json!({ "fantasy": 90 }))).await;
+        let both = state(
+            &agent,
+            "edit_project",
+            set(&teal, json!({ "preset": "fantasy", "glow": 20 })),
+        )
+        .await;
         let look = &both["shots"]["golden"]["look"];
-        assert_eq!(
-            (&look["lut"], &look["fantasy"]),
-            (&json!("teal"), &json!(90))
-        );
+        assert_eq!((&look["lut"], &look["glow"]), (&json!("teal"), &json!(20)));
+
+        assert_eq!(look["split_tone"], json!(50), "from the preset");
 
         let shift = json!({
             "action": "set_shot", "shot": "golden", "media": "0007", "start_ms": 0, "end_ms": 5000,

@@ -14,8 +14,7 @@ use eframe::egui::{
 };
 use rushes_domain::{Clip, FrameRate, LutId, Project, Shot, ShotId, Timeline, TimelineId};
 use rushes_engine::{
-    Edit, Editor, Incoming, LookChange, LutChoice, LutLibrary, Reply, Request, Snapshot,
-    provide_lut,
+    Edit, Editor, Incoming, LookChange, LutLibrary, Reply, Request, Snapshot, provide_lut,
 };
 
 use crate::{
@@ -60,11 +59,21 @@ const THUMBNAIL_SIDE: u32 = 240;
 /// The backdrop follows one playback picture out of this many.
 const LIGHT_EVERY: u64 = 12;
 
+/// What the right-hand card shows about the selected clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    /// Passage and place of the clip.
+    Cut,
+    /// Its colours.
+    Look,
+}
+
 /// Something the user asked for.
 pub(crate) enum Action {
     ShowTimeline(TimelineId),
     Seek(u64),
     Select(usize),
+    ShowTab(Tab),
     TogglePlay,
     Edit(Edit),
     EditAll(Vec<Edit>),
@@ -92,6 +101,7 @@ pub struct EditorView {
     pub(crate) timeline: TimelineId,
     pub(crate) playhead: u64,
     pub(crate) selected: Option<usize>,
+    pub(crate) tab: Tab,
     pub(crate) stills: Stills,
     save: Box<SaveProject>,
     player: Box<dyn Player>,
@@ -137,6 +147,7 @@ impl EditorView {
             editor: Editor::new(project),
             playhead: 0,
             selected: None,
+            tab: Tab::Cut,
             stills: Stills::new(context, services.load),
             save: services.save,
             player: services.player,
@@ -413,6 +424,7 @@ impl EditorView {
                 self.playhead = frame;
             }
             Action::Select(index) => self.selected = Some(index),
+            Action::ShowTab(tab) => self.tab = tab,
             Action::TogglePlay => self.toggle_play(),
             Action::Edit(edit) => self.edit(vec![edit]),
             Action::EditAll(edits) => self.edit(edits),
@@ -518,10 +530,7 @@ impl EditorView {
             Ok(add) => {
                 let choose = Edit::ChangeLook {
                     id: shot,
-                    change: LookChange {
-                        lut: Some(LutChoice::Use(LutId(name.to_owned()))),
-                        ..LookChange::default()
-                    },
+                    change: LookChange::use_lut(LutId(name.to_owned())),
                 };
                 self.edit(add.into_iter().chain([choose]).collect());
             }

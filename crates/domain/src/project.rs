@@ -563,8 +563,8 @@ mod tests {
         let text = serde_json::to_string(&project).unwrap();
         assert!(!text.contains("look") && !text.contains("luts"));
 
-        let look: Look = serde_json::from_str(r#"{"fantasy":80}"#).unwrap();
-        assert_eq!((look.fantasy, look.saturation), (80, 100));
+        let look: Look = serde_json::from_str(r#"{"glow":80}"#).unwrap();
+        assert_eq!((look.glow, look.saturation), (80, 100));
     }
 
     #[test]

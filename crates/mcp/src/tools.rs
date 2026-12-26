@@ -14,7 +14,8 @@ use rmcp::{
     tool, tool_handler, tool_router,
 };
 use rushes_domain::{
-    Clip, Grade, LutId, Media, MediaId, Project, Shot, ShotId, Timeline, TimelineId,
+    Clip, Grade, LutId, Media, MediaId, PRESETS, Preset, Project, Shot, ShotId, Timeline,
+    TimelineId,
 };
 use rushes_engine::{Edit, LookChange, LutChoice, Request, Snapshot, provide_lut};
 use schemars::JsonSchema;
@@ -35,7 +36,8 @@ A clip plays its whole shot, stretched to the length of the clip (`speed_percent
 - Cuts are usually placed on the beats of the music. Keep the lengths of the clips unless the user \
 wants another rhythm: to change what is seen, shift or replace the shot.
 - Colours belong to the shot: change them with set_look. The source videos already have the LUT of \
-their camera. `fantasy` is a dreamy style the user likes. Other styles are LUTs: see list_luts.
+their camera. A preset loads several settings that you can then adjust: Natural, or Fantasy (dreamy: \
+glow, blue shadows, warm highlights). Other styles are LUTs: see list_luts.
 - Look at the pictures before choosing a passage, and after an edit.
 - You cannot save: the user decides, with the Save button.";
 
@@ -81,6 +83,68 @@ struct EditProject {
     edits: Vec<EditInput>,
 }
 
+/// Colour settings. Those left out keep their value.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct LookInput {
+    /// "Natural" or "Fantasy". Sets contrast, saturation, vibrance, split tone and glow, except
+    /// those also given here.
+    preset: Option<String>,
+    /// Hundredths of a stop, from -300 to 300. 0 is neutral.
+    exposure: Option<i16>,
+    /// Brightens the dark areas only. From 0 (neutral) to 100.
+    shadows: Option<u8>,
+    /// From -100 (cold) to 100 (warm). 0 is neutral.
+    temperature: Option<i8>,
+    /// From -100 to 100. 0 is neutral.
+    contrast: Option<i8>,
+    /// From 0 (grey) to 200. 100 is neutral.
+    saturation: Option<u8>,
+    /// Strengthens the pale colours only. From 0 (neutral) to 100.
+    vibrance: Option<u8>,
+    /// Blue shadows and warm highlights. From 0 (neutral) to 100.
+    split_tone: Option<u8>,
+    /// Soft light around the bright areas. From 0 (neutral) to 100.
+    glow: Option<u8>,
+    /// Name of a LUT from `list_luts`, or "" for none.
+    lut: Option<String>,
+    /// From 0 to 100.
+    lut_strength: Option<u8>,
+    /// Whether the LUT was made for log footage. It then replaces the LUT of the camera.
+    /// Guessed from the name of the LUT if omitted.
+    /// Most LUTs sold for "D-Log", "S-Log" or "LOG" are.
+    lut_on_log: Option<bool>,
+}
+
+impl LookInput {
+    fn into_change(self) -> Result<LookChange, String> {
+        let style = match self.preset {
+            Some(name) => LookChange::from(find_preset(&name)?),
+            None => LookChange::default(),
+        };
+        let table = match self.lut {
+            Some(name) if name.is_empty() => LookChange {
+                lut: Some(LutChoice::Nothing),
+                ..LookChange::default()
+            },
+            Some(name) => LookChange::use_lut(LutId(name)),
+            None => LookChange::default(),
+        };
+        Ok(LookChange {
+            exposure: self.exposure,
+            shadows: self.shadows,
+            temperature: self.temperature,
+            contrast: self.contrast.or(style.contrast),
+            saturation: self.saturation.or(style.saturation),
+            vibrance: self.vibrance.or(style.vibrance),
+            split_tone: self.split_tone.or(style.split_tone),
+            glow: self.glow.or(style.glow),
+            lut: table.lut,
+            lut_strength: self.lut_strength,
+            lut_on_log: self.lut_on_log.or(table.lut_on_log),
+        })
+    }
+}
+
 /// One change.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -97,23 +161,8 @@ enum EditInput {
     /// Changes the colours of a shot in every timeline. Settings left out keep their value.
     SetLook {
         shot: String,
-        /// Hundredths of a stop, from -300 to 300. 0 is neutral.
-        exposure: Option<i16>,
-        /// Brightens the dark areas only. From 0 (neutral) to 100.
-        shadows: Option<u8>,
-        /// From -100 (cold) to 100 (warm). 0 is neutral.
-        temperature: Option<i8>,
-        /// From 0 (grey) to 200. 100 is neutral.
-        saturation: Option<u8>,
-        /// Dreamy style: soft glow, blue shadows, warm highlights. From 0 (none) to 100.
-        fantasy: Option<u8>,
-        /// Name of a LUT from `list_luts`, or "" for none.
-        lut: Option<String>,
-        /// From 0 to 100.
-        lut_strength: Option<u8>,
-        /// Whether the LUT was made for log footage. It then replaces the LUT of the camera.
-        /// Most LUTs sold for "D-Log", "S-Log" or "LOG" are.
-        lut_on_log: Option<bool>,
+        #[serde(flatten)]
+        look: LookInput,
     },
     /// Inserts a clip before position `at`. The number of clips appends it.
     InsertClip {
@@ -254,8 +303,8 @@ impl Tools {
             let project = &snapshot.project;
             let mut edits = Vec::new();
             for edit in input.edits {
-                if let EditInput::SetLook { lut: Some(lut), .. } = &edit
-                    && !lut.is_empty()
+                if let EditInput::SetLook { look, .. } = &edit
+                    && let Some(lut) = look.lut.as_ref().filter(|lut| !lut.is_empty())
                 {
                     let folder = file.parent().unwrap_or(&file);
                     edits.extend(provide_lut(window.luts(), project.data(), folder, lut)?);
@@ -400,34 +449,9 @@ impl EditInput {
                     },
                 }
             }
-            Self::SetLook {
-                shot,
-                exposure,
-                shadows,
-                temperature,
-                saturation,
-                fantasy,
-                lut,
-                lut_strength,
-                lut_on_log,
-            } => Edit::ChangeLook {
+            Self::SetLook { shot, look } => Edit::ChangeLook {
                 id: ShotId(shot),
-                change: LookChange {
-                    exposure,
-                    shadows,
-                    temperature,
-                    saturation,
-                    lut: lut.map(|name| {
-                        if name.is_empty() {
-                            LutChoice::Nothing
-                        } else {
-                            LutChoice::Use(LutId(name))
-                        }
-                    }),
-                    lut_strength,
-                    lut_on_log,
-                    fantasy,
-                },
+                change: look.into_change()?,
             },
             Self::InsertClip {
                 timeline,
@@ -462,6 +486,13 @@ impl EditInput {
             },
         })
     }
+}
+
+fn find_preset(name: &str) -> Result<Preset, String> {
+    let mut presets = PRESETS.into_iter();
+    presets
+        .find(|preset| preset.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("unknown preset `{name}`"))
 }
 
 fn timeline<'a>(project: &'a Project, name: &str) -> Result<&'a Timeline, String> {

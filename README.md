@@ -19,7 +19,7 @@ Needs [FFmpeg](https://ffmpeg.org) with x264, [rustup](https://rustup.rs) and ei
 On Windows, run the script from Git Bash. Design decisions are in [`docs/adr`](docs/adr), contributor rules in [`AGENTS.md`](AGENTS.md).
 
 ## Colours
-Select a clip to change its look: exposure, shadows, temperature, saturation, the dreamy Fantasy style, or a LUT. Install a LUT from the menu, or drop a `.cube` file on the window; it is then available in every project.
+Select a clip to change its look: load a preset such as Fantasy, adjust exposure, contrast, colours and glow, or add a LUT. Install a LUT from the menu, or drop a `.cube` file on the window; it is then available in every project.
 
 ## Edit with an AI
 Open a project with `rushes open project.json`, then add this MCP server to your AI agent: command `rushes`, argument `mcp`. The agent sees what you are looking at, and its edits appear in the window, where you can undo them. Only you can save.

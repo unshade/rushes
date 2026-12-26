@@ -1,11 +1,13 @@
 //! Colour settings of the selected shot.
 
-use eframe::egui::{Align, Button, ComboBox, Label, Sense, Slider, Ui, WidgetInfo, vec2};
-use rushes_domain::{Look, LutId, Shot, ShotId, Timeline};
+use std::ops::RangeInclusive;
+
+use eframe::egui::{Align2, Button, ComboBox, FontId, Sense, Slider, Ui, WidgetInfo, vec2};
+use rushes_domain::{Look, PRESETS, Shot, ShotId, Timeline};
 use rushes_engine::{Edit, LookChange, LutChoice};
 
 use crate::{
-    theme::title,
+    theme::{TEXT, primary, title},
     view::{Action, EditorView},
 };
 
@@ -28,9 +30,47 @@ impl EditorView {
                 change,
             })
         };
-        ui.label(title("Look", 13.0));
+        ui.label(title("Preset", 13.0));
+        ui.horizontal(|ui| {
+            let current = look.preset();
+            for preset in PRESETS {
+                let is_current = current == Some(preset);
+                let button = if is_current {
+                    primary(preset.name)
+                } else {
+                    Button::new(preset.name)
+                };
+                if ui.add(button).clicked() && !is_current {
+                    actions.push(change(LookChange::from(preset)));
+                }
+            }
+            if current.is_none() {
+                ui.weak("Adjusted");
+            }
+        });
+        for setting in settings(look) {
+            if let Some(value) = setting.show(ui, id) {
+                actions.push(change((setting.change)(value)));
+            }
+        }
+
+        ui.add_space(6.0);
+        ui.label(title("LUT", 13.0));
         self.lut_menu(ui, id, look, actions);
         if look.lut.is_some() {
+            let strength = Setting {
+                label: "Strength",
+                hint: "How much of the LUT is mixed in",
+                value: i32::from(look.lut_strength),
+                limits: 0..=100,
+                change: |value| LookChange {
+                    lut_strength: u8::try_from(value).ok(),
+                    ..LookChange::default()
+                },
+            };
+            if let Some(value) = strength.show(ui, id) {
+                actions.push(change((strength.change)(value)));
+            }
             let mut on_log = look.lut_on_log;
             let explanation = "For LUTs that expect the flat colours of the camera (log). \
                                It then replaces the camera's own LUT.";
@@ -45,11 +85,7 @@ impl EditorView {
                 }));
             }
         }
-        for (label, value, (from, to), make) in settings(look) {
-            if let Some(value) = setting(ui, id, label, value, from, to) {
-                actions.push(change(make(value)));
-            }
-        }
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             let others: Vec<_> = self.shots_with_another_look(timeline, id, look);
             let all = ui.add_enabled(!others.is_empty(), Button::new("Copy to all clips"));
@@ -121,77 +157,130 @@ impl EditorView {
     }
 }
 
-/// Label, value, limits and change of each setting.
-fn settings(look: &Look) -> Vec<(&'static str, i32, (i32, i32), Change)> {
-    let mut settings: Vec<(_, _, _, Change)> = Vec::new();
-    if matches!(look.lut, Some(LutId(_))) {
-        settings.push((
-            "LUT strength",
-            i32::from(look.lut_strength),
-            (0, 100),
-            |value| LookChange {
-                lut_strength: u8::try_from(value).ok(),
-                ..LookChange::default()
-            },
-        ));
-    }
-    settings.push(("Fantasy", i32::from(look.fantasy), (0, 100), |value| {
-        LookChange {
-            fantasy: u8::try_from(value).ok(),
-            ..LookChange::default()
-        }
-    }));
-    settings.push(
-        ("Exposure", i32::from(look.exposure), (-300, 300), |value| {
-            LookChange {
-                exposure: i16::try_from(value).ok(),
-                ..LookChange::default()
-            }
-        }),
-    );
-    settings.push(("Shadows", i32::from(look.shadows), (0, 100), |value| {
-        LookChange {
-            shadows: u8::try_from(value).ok(),
-            ..LookChange::default()
-        }
-    }));
-    settings.push((
-        "Temperature",
-        i32::from(look.temperature),
-        (-100, 100),
-        |value| LookChange {
-            temperature: i8::try_from(value).ok(),
-            ..LookChange::default()
-        },
-    ));
-    settings.push((
-        "Saturation",
-        i32::from(look.saturation),
-        (0, 200),
-        |value| LookChange {
-            saturation: u8::try_from(value).ok(),
-            ..LookChange::default()
-        },
-    ));
-    settings
+/// A setting shown as a slider.
+struct Setting {
+    label: &'static str,
+    hint: &'static str,
+    value: i32,
+    limits: RangeInclusive<i32>,
+    change: Change,
 }
 
-/// Draws a slider. Returns the new value once it is released, so that a drag is a single edit.
-fn setting(ui: &mut Ui, shot: &ShotId, label: &str, value: i32, from: i32, to: i32) -> Option<i32> {
-    ui.horizontal(|ui| {
-        let (area, _) = ui.allocate_exact_size(vec2(80.0, 20.0), Sense::hover());
-        ui.put(area, Label::new(label).halign(Align::Min));
-        ui.spacing_mut().slider_width = 80.0;
-        let id = ui.scope_id().with((&shot.0, label));
-        let mut shown = ui.data(|data| data.get_temp(id)).unwrap_or(value);
-        let slider = ui.add(Slider::new(&mut shown, from..=to).smart_aim(false));
-        slider.widget_info(|| WidgetInfo::slider(true, f64::from(shown), label));
-        if slider.dragged() {
-            ui.data_mut(|data| data.insert_temp(id, shown));
-            return None;
-        }
-        ui.data_mut(|data| data.remove::<i32>(id));
-        (shown != value).then_some(shown)
-    })
-    .inner
+fn settings(look: &Look) -> [Setting; 8] {
+    [
+        Setting {
+            label: "Exposure",
+            hint: "Brightness, in hundredths of a stop",
+            value: i32::from(look.exposure),
+            limits: -300..=300,
+            change: |value| LookChange {
+                exposure: i16::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+        Setting {
+            label: "Shadows",
+            hint: "Brightens the dark areas only",
+            value: i32::from(look.shadows),
+            limits: 0..=100,
+            change: |value| LookChange {
+                shadows: u8::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+        Setting {
+            label: "Temperature",
+            hint: "Colder or warmer",
+            value: i32::from(look.temperature),
+            limits: -100..=100,
+            change: |value| LookChange {
+                temperature: i8::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+        Setting {
+            label: "Contrast",
+            hint: "Difference between dark and bright",
+            value: i32::from(look.contrast),
+            limits: -100..=100,
+            change: |value| LookChange {
+                contrast: i8::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+        Setting {
+            label: "Saturation",
+            hint: "Strength of all colours",
+            value: i32::from(look.saturation),
+            limits: 0..=200,
+            change: |value| LookChange {
+                saturation: u8::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+        Setting {
+            label: "Vibrance",
+            hint: "Strength of the pale colours only",
+            value: i32::from(look.vibrance),
+            limits: 0..=100,
+            change: |value| LookChange {
+                vibrance: u8::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+        Setting {
+            label: "Split tone",
+            hint: "Blue shadows and warm highlights",
+            value: i32::from(look.split_tone),
+            limits: 0..=100,
+            change: |value| LookChange {
+                split_tone: u8::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+        Setting {
+            label: "Glow",
+            hint: "Soft light around the bright areas",
+            value: i32::from(look.glow),
+            limits: 0..=100,
+            change: |value| LookChange {
+                glow: u8::try_from(value).ok(),
+                ..LookChange::default()
+            },
+        },
+    ]
+}
+
+impl Setting {
+    /// Draws the slider. Returns the new value once it is released, so that a drag is one edit.
+    fn show(&self, ui: &mut Ui, shot: &ShotId) -> Option<i32> {
+        ui.horizontal(|ui| {
+            // Same columns on every line: name, slider, value.
+            let (name, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
+            ui.painter().text(
+                name.left_center(),
+                Align2::LEFT_CENTER,
+                self.label,
+                FontId::proportional(13.0),
+                TEXT,
+            );
+            let spacing = ui.spacing_mut();
+            spacing.button_padding = vec2(4.0, 1.0);
+            spacing.interact_size = vec2(40.0, 20.0);
+            spacing.slider_width = 86.0;
+            let id = ui.scope_id().with((&shot.0, self.label));
+            let mut shown = ui.data(|data| data.get_temp(id)).unwrap_or(self.value);
+            let slider = ui
+                .add(Slider::new(&mut shown, self.limits.clone()).smart_aim(false))
+                .on_hover_text(self.hint);
+            slider.widget_info(|| WidgetInfo::slider(true, f64::from(shown), self.label));
+            if slider.dragged() {
+                ui.data_mut(|data| data.insert_temp(id, shown));
+                return None;
+            }
+            ui.data_mut(|data| data.remove::<i32>(id));
+            (shown != self.value).then_some(shown)
+        })
+        .inner
+    }
 }

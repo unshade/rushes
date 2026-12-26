@@ -346,11 +346,11 @@ fn changing_one_colour_setting_keeps_the_others() {
     editor.apply_all(vec![add, use_teal]).unwrap();
     editor
         .apply(change(LookChange {
-            fantasy: Some(80),
+            glow: Some(80),
             ..LookChange::default()
         }))
         .unwrap();
-    assert_eq!((look(&editor).lut, look(&editor).fantasy), (Some(teal), 80));
+    assert_eq!((look(&editor).lut, look(&editor).glow), (Some(teal), 80));
 
     let reset = LookChange::from(&Look::default());
     editor.apply(change(reset)).unwrap();
@@ -381,12 +381,12 @@ fn any_edit() -> impl Strategy<Value = Edit> {
             id: ShotId(name),
             nanos,
         }),
-        ("[a-d]", any::<i16>(), 0_u8..120).prop_map(|(name, exposure, fantasy)| {
+        ("[a-d]", any::<i16>(), 0_u8..120).prop_map(|(name, exposure, glow)| {
             Edit::ChangeLook {
                 id: ShotId(name),
                 change: LookChange {
                     exposure: Some(exposure % 400),
-                    fantasy: Some(fantasy),
+                    glow: Some(glow),
                     ..LookChange::default()
                 },
             }

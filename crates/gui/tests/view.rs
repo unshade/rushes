@@ -170,7 +170,7 @@ fn connected_window() -> (Window, Saved, Sender<Incoming>) {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&saved);
     let mut harness = Harness::builder()
-        .with_size([1200.0, 1000.0])
+        .with_size([1200.0, 880.0])
         .build_ui_state(
             move |ui, view: &mut Option<EditorView>| {
                 let log = Arc::clone(&log);
@@ -449,6 +449,7 @@ fn open_lut_menu(window: &mut Window) {
 fn choosing_a_lut_adds_it_to_the_project_and_is_undone_at_once() {
     let (mut window, _) = window();
     click(&mut window, "ridge");
+    click(&mut window, "Look");
 
     open_lut_menu(&mut window);
     click(&mut window, "teal");
@@ -465,6 +466,7 @@ fn choosing_a_lut_adds_it_to_the_project_and_is_undone_at_once() {
 fn installing_a_lut_from_the_menu_uses_it_at_once() {
     let (mut window, _) = window();
     click(&mut window, "ridge");
+    click(&mut window, "Look");
 
     open_lut_menu(&mut window);
     click(&mut window, "Install a LUT...");
@@ -485,7 +487,8 @@ fn a_bad_file_dropped_on_the_window_is_refused_and_explained() {
 fn dragging_a_slider_is_one_edit_and_the_look_can_be_copied_and_reset() {
     let (mut window, _) = window();
     click(&mut window, "ridge");
-    let slider = window.get_by_role_and_label(Role::Slider, "Fantasy").rect();
+    click(&mut window, "Look");
+    let slider = window.get_by_role_and_label(Role::Slider, "Glow").rect();
     let (from, to) = (slider.left_center() + vec2(8.0, 0.0), slider.center());
 
     window.drag_at(from);
@@ -494,14 +497,40 @@ fn dragging_a_slider_is_one_edit_and_the_look_can_be_copied_and_reset() {
         window.hover_at(from.lerp(to, share));
         window.run_steps(1);
     }
-    assert_eq!(look(&window, "ridge").fantasy, 0, "not yet released");
+    assert_eq!(look(&window, "ridge").glow, 0, "not yet released");
     window.drop_at(to);
     window.run_steps(3);
-    assert!(look(&window, "ridge").fantasy > 20);
+    assert!(look(&window, "ridge").glow > 20);
 
     click(&mut window, "Copy to all clips");
     assert_eq!(look(&window, "peak"), look(&window, "ridge"));
     click(&mut window, "Undo");
     click(&mut window, "Reset");
     assert!(look(&window, "peak").is_neutral() && look(&window, "ridge").is_neutral());
+}
+
+#[test]
+fn a_preset_loads_settings_that_can_then_be_adjusted() {
+    let (mut window, _) = window();
+    click(&mut window, "ridge");
+    click(&mut window, "Look");
+    click(&mut window, "Fantasy");
+
+    let loaded = look(&window, "ridge");
+    assert_eq!(loaded.preset().unwrap().name, "Fantasy");
+    assert!(loaded.glow > 0 && loaded.contrast > 0 && loaded.split_tone > 0);
+    assert!(window.query_by_label("Adjusted").is_none());
+
+    let slider = window.get_by_role_and_label(Role::Slider, "Glow").rect();
+    window.drag_at(slider.center());
+    window.run_steps(2);
+    window.hover_at(slider.left_center());
+    window.run_steps(1);
+    window.drop_at(slider.left_center());
+    window.run_steps(3);
+    assert!(look(&window, "ridge").glow < loaded.glow);
+    assert!(window.query_by_label("Adjusted").is_some());
+
+    click(&mut window, "Natural");
+    assert!(look(&window, "ridge").is_neutral());
 }

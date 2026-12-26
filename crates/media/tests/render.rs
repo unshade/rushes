@@ -520,7 +520,9 @@ fn stills_playback_and_the_final_video_have_the_same_look() {
     shot.look = Look {
         lut: Some(swap),
         exposure: 30,
-        fantasy: 80,
+        contrast: 40,
+        split_tone: 40,
+        glow: 40,
         ..Look::default()
     };
     let shot = shot.clone();
@@ -580,7 +582,7 @@ fn changing_the_look_makes_a_new_preview() {
         .get_mut(&ShotId("fast".into()))
         .unwrap()
         .look
-        .fantasy = 50;
+        .glow = 50;
     let after = preview_of(folder.path(), &data, &[]);
 
     assert_eq!(before.clips[0].path, after.clips[0].path);

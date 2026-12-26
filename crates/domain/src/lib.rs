@@ -4,7 +4,7 @@ mod look;
 mod project;
 mod time;
 
-pub use look::{Grade, Look, LutId};
+pub use look::{Grade, Look, LutId, PRESETS, Preset};
 pub use project::{
     Clip, FORMAT, Media, MediaId, Music, Project, ProjectData, ProjectError, Shot, ShotId,
     Timeline, TimelineId,

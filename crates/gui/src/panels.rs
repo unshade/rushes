@@ -12,7 +12,7 @@ use crate::{
     player::PlayerStatus,
     theme::{self, ALERT, Icon, RADIUS, TEXT, WEAK, card, icon_button, picture, primary, title},
     timeline::{frame_at, position},
-    view::{Action, EditorView, time},
+    view::{Action, EditorView, Tab, time},
 };
 
 const GAP: f32 = 12.0;
@@ -261,12 +261,39 @@ impl EditorView {
             timeline,
             clip,
             shot,
-            media,
+            ..
         } = *selected;
-        let (cover, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
+        let (cover, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
         self.thumbnail(ui, timeline, index, cover, CornerRadius::same(12));
         ui.add_space(4.0);
         ui.label(title(&clip.shot.0, 18.0));
+        ui.horizontal(|ui| {
+            for (tab, name) in [(Tab::Cut, "Cut"), (Tab::Look, "Look")] {
+                let button = if self.tab == tab {
+                    primary(name)
+                } else {
+                    Button::new(name)
+                };
+                if ui.add(button).clicked() {
+                    actions.push(Action::ShowTab(tab));
+                }
+            }
+        });
+        ui.add_space(6.0);
+        match self.tab {
+            Tab::Cut => self.cut(ui, selected, actions),
+            Tab::Look => self.look(ui, timeline, &clip.shot, shot, actions),
+        }
+    }
+
+    fn cut(&self, ui: &mut Ui, selected: &Selected<'_>, actions: &mut Vec<Action>) {
+        let Selected {
+            index,
+            timeline,
+            clip,
+            shot,
+            media,
+        } = *selected;
         ui.weak(format!(
             "Source {}, {} to {}",
             shot.media.0,
@@ -302,9 +329,6 @@ impl EditorView {
             .map(|(id, _)| id.0.as_str())
             .collect();
         ui.weak(format!("Changes: {}", users.join(", ")));
-
-        ui.add_space(12.0);
-        self.look(ui, timeline, &clip.shot, shot, actions);
 
         ui.add_space(12.0);
         ui.label(title("Order", 13.0));
