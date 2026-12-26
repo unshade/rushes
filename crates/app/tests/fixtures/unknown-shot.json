@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "media": {},
+  "music": null,
+  "shots": {},
+  "timelines": {
+    "classic": {
+      "width": 1920,
+      "height": 1080,
+      "rate": {
+        "numerator": 60,
+        "denominator": 1
+      },
+      "clips": [
+        {
+          "shot": "lake",
+          "frames": 10
+        }
+      ]
+    }
+  }
+}

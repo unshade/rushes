@@ -1,0 +1,19 @@
+[package]
+name = "rushes-engine"
+description = "Use cases shared by the GUI and MCP: edits and undo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rushes-domain.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

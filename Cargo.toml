@@ -12,24 +12,41 @@ publish = false
 
 # Every external dependency is declared once here; crates opt in with `name.workspace = true`.
 [workspace.dependencies]
+anyhow = "1.0.105"
 assert_cmd = "2.2.2"
 clap = { version = "4.6.10", features = ["derive"] }
 proptest = "1.12.0"
+rushes-domain = { path = "crates/domain" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 thiserror = "2.0.24"
 
 [workspace.lints.rust]
 missing_docs = "warn"
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 # Never panic: return an error instead. Tests are exempt, see clippy.toml.
+arithmetic_side_effects = "warn"
 expect_used = "warn"
+indexing_slicing = "warn"
 panic = "warn"
+string_slice = "warn"
 todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
 unwrap_used = "warn"
+# `as` silently truncates numbers: use `From` or `TryFrom`.
+as_conversions = "warn"
+# Silencing a rule needs a written reason.
+allow_attributes_without_reason = "warn"
 # Diagnostics must not be ad-hoc prints.
 dbg_macro = "warn"
 print_stderr = "warn"
 print_stdout = "warn"
+
+# If an unchecked calculation ever slips through, stop instead of continuing with a wrong number.
+[profile.release]
+overflow-checks = true
